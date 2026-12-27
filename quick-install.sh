@@ -17,6 +17,8 @@ GOG_FO4_GOTY_ID="1998527297"
 
 DOWNLOAD_MODE=""
 GAME_PATH=""
+DLC_SPEC="${MACFO4_DLCS:-all}"
+INCLUDE_CC="${MACFO4_INCLUDE_CC:-yes}"
 WITH_STEAM="yes"
 STEAM_CLOUD="no"
 MAKE_DMG="no"
@@ -30,8 +32,12 @@ usage() {
 Usage: ./quick-install.sh [options] [game_folder]
 
 Options:
-  --download-steam         Download Fallout 4 (1.10.163 + owned DLC depots) via steamcmd
-  --download-gog           Download Fallout 4 GOTY (1.10.163 + all 6 DLCs) via gogdl
+  --download-steam         Download Fallout 4 (1.10.163 + selected optional DLCs) via steamcmd
+  --download-gog           Download Fallout 4 GOTY (1.10.163) via gogdl
+  --base-only, --no-dlcs   Base Game Only mode (Fallout4.esm only; skip all 6 DLCs)
+  --dlcs <spec>            Optional DLC selection: all | none | comma-separated slugs
+                           (automatron,wasteland_workshop,far_harbor,contraptions,vault_tec,nuka_world,high_res)
+  --no-creation-club       Do not auto-enable Creation Club plugins (cc*.esl)
   --steam-cloud            Register macfo4_proton Steam Play tool + Steam Auto-Cloud saves
   --no-steam               Build offline app bundle (disable Steam Overlay & Steamworks)
   --decomp-dir <path>      Use an existing local clone of momusdigital/f4_decomp
@@ -47,6 +53,9 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --download-steam) DOWNLOAD_MODE="steam"; shift ;;
         --download-gog) DOWNLOAD_MODE="gog"; shift ;;
+        --base-only|--no-dlcs) DLC_SPEC="none"; shift ;;
+        --dlcs) DLC_SPEC="$2"; shift 2 ;;
+        --no-creation-club) INCLUDE_CC="no"; shift ;;
         --steam-cloud) STEAM_CLOUD="yes"; WITH_STEAM="yes"; shift ;;
         --no-steam) WITH_STEAM="no"; STEAM_CLOUD="no"; shift ;;
         --decomp-dir) DECOMP_DIR="$2"; shift 2 ;;
@@ -103,22 +112,17 @@ download_from_steam() {
         echo "error: steamcmd not installed. Install via: brew install --cask steamcmd" >&2
         exit 1
     fi
-    log "Downloading Fallout 4 PC 1.10.163 + DLC depots via steamcmd..."
+    log "Downloading Fallout 4 PC 1.10.163 (DLC selection: ${DLC_SPEC}) via steamcmd..."
     printf 'Steam username: '
     read -r STEAM_USER
+    DEPOT_ARGS=()
+    while IFS= read -r tok; do
+        [[ -n "$tok" ]] && DEPOT_ARGS+=("$tok")
+    done < <(python3 "$SCRIPT_DIR/tools/dlc_manager.py" --steamcmd-depots "$DLC_SPEC" | tr ' ' '\n')
     steamcmd +@sSteamCmdForcePlatformType windows \
         +force_install_dir "$target" \
         +login "$STEAM_USER" \
-        +download_depot 377160 377161 7497069378349273908 \
-        +download_depot 377160 377162 5819088023757897745 \
-        +download_depot 377160 377163 5847529232406005096 \
-        +download_depot 377160 377164 2178106366609958945 \
-        +download_depot 377160 435870 1691678129192680960 \
-        +download_depot 377160 435880 1255562923187931216 \
-        +download_depot 377160 435881 1207717296920736193 \
-        +download_depot 377160 480630 5527412439359349504 \
-        +download_depot 377160 480631 6599384245424196557 \
-        +download_depot 377160 490650 4873048792354485093 \
+        "${DEPOT_ARGS[@]}" \
         +quit
     GAME_PATH="$target"
 }
@@ -151,22 +155,27 @@ DLC_COUNT=0
 BA2_TOTAL=0
 BA2_TRANSCODED=0
 
-stage "scan" "active" "Scanning Fallout 4 & all 6 DLCs..."
-progress 15 "Scanning Base Game & DLC plugins..."
+stage "scan" "active" "Scanning Fallout 4 Base Game & optional DLCs (${DLC_SPEC})..."
+progress 15 "Scanning Base Game & optional DLC plugins..."
 if [[ -n "$GAME_PATH" && -d "$GAME_PATH" ]]; then
     stage "ba2" "active" "Checking Next-Gen BA2 v7/v8 archives & Plugins.txt..."
     SCAN_JSON="$CACHE_DIR/last_scan.json"
-    if [[ "$TRANSCODE_NEXTGEN" == "yes" ]]; then
-        python3 "$SCRIPT_DIR/tools/dlc_manager.py" "$GAME_PATH" \
-            --write-docs "$USER_DOCS_DIR" \
-            --transcode-nextgen-dir "$CACHE_DIR/ba2_v1_compat" > "$SCAN_JSON"
-    else
-        python3 "$SCRIPT_DIR/tools/dlc_manager.py" "$GAME_PATH" --write-docs "$USER_DOCS_DIR" > "$SCAN_JSON"
+    DLC_MGR_ARGS=("$GAME_PATH" --write-docs "$USER_DOCS_DIR" --dlcs "$DLC_SPEC")
+    if [[ "$INCLUDE_CC" == "no" ]]; then
+        DLC_MGR_ARGS+=(--no-creation-club)
     fi
-    DLC_COUNT="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('official_dlc_count',0))")"
+    if [[ "$TRANSCODE_NEXTGEN" == "yes" ]]; then
+        DLC_MGR_ARGS+=(--transcode-nextgen-dir "$CACHE_DIR/ba2_v1_compat")
+    fi
+    python3 "$SCRIPT_DIR/tools/dlc_manager.py" "${DLC_MGR_ARGS[@]}" > "$SCAN_JSON"
+    DLC_COUNT="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('enabled_dlc_count', d.get('official_dlc_count',0)))")"
     BA2_TOTAL="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('ba2_v1_count',0)+len(d.get('ba2_nextgen',[])))")"
     BA2_TRANSCODED="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('transcoded_ba2_count',0))")"
-    stage "scan" "done" "${DLC_COUNT}/6 DLCs • ${BA2_TOTAL} BA2 archives"
+    if [[ "$DLC_COUNT" == "0" ]]; then
+        stage "scan" "done" "Base Game Only (0 DLCs) • ${BA2_TOTAL} BA2 archives"
+    else
+        stage "scan" "done" "Base + ${DLC_COUNT}/6 DLCs • ${BA2_TOTAL} BA2 archives"
+    fi
     stage "ba2" "done" "Plugins.txt ready (${BA2_TRANSCODED} v7/v8 transcoded)"
 else
     log "No local Fallout 4 game directory specified; building standalone native app shell."

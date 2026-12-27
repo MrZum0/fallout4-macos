@@ -388,6 +388,32 @@ pub extern "C" fn f4_plugins_write_load_order(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn f4_plugins_write_filtered_load_order(
+    data_dir: *const c_char,
+    plugins_txt_path: *const c_char,
+    dlclist_txt_path: *const c_char,
+    enabled_csv: *const c_char,
+) -> c_int {
+    let (Some(d), Some(p), Some(dl)) = (
+        cstr_to_str(data_dir),
+        cstr_to_str(plugins_txt_path),
+        cstr_to_str(dlclist_txt_path),
+    ) else {
+        return -1;
+    };
+    let filter_set = cstr_to_str(enabled_csv).map(|csv| {
+        csv.split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect::<std::collections::HashSet<String>>()
+    });
+    match plugins::write_filtered_load_order_files(d, p, dl, filter_set.as_ref()) {
+        Ok((cnt, _skipped)) => cnt as c_int,
+        Err(_) => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn f4_plugins_inspect_header(
     plugin_path: *const c_char,
     out_version: *mut f32,
@@ -596,7 +622,7 @@ pub extern "C" fn f4_save_parse_header(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn f4_rust_core_version() -> *const c_char {
-    c"MacFO4-RustCore/0.1.0".as_ptr()
+    c"MacFO4-RustCore/0.3.0".as_ptr()
 }
 
 #[cfg(test)]
@@ -908,5 +934,121 @@ mod tests {
         assert_eq!(hdr.player_level, 28);
         assert_eq!(hdr.save_number, 7);
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_base_game_only_and_partial_dlc_filtering() {
+        let tmp = std::env::temp_dir().join("macfo4_test_base_only");
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("Data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        // Install base game + 2 DLCs + 2 mods (one base-only mod, one requiring Far Harbor)
+        fs::write(data_dir.join("Fallout4.esm"), make_synthetic_tes4(0.95, 250000, 1, &[])).unwrap();
+        fs::write(data_dir.join("DLCRobot.esm"), make_synthetic_tes4(0.95, 4000, 1, &["Fallout4.esm"])).unwrap();
+        fs::write(data_dir.join("DLCCoast.esm"), make_synthetic_tes4(0.95, 8000, 1, &["Fallout4.esm"])).unwrap();
+        fs::write(data_dir.join("BaseMod.esp"), make_synthetic_tes4(1.0, 10, 0, &["Fallout4.esm"])).unwrap();
+        fs::write(
+            data_dir.join("FarHarborPatch.esp"),
+            make_synthetic_tes4(1.0, 12, 0, &["Fallout4.esm", "DLCCoast.esm"]),
+        )
+        .unwrap();
+
+        let ptxt = tmp.join("Plugins.txt");
+        let dlctxt = tmp.join("DLCList.txt");
+
+        // 1) Base Game Only (empty filter set): 0 DLCs enabled, clean empty DLCList.txt
+        let empty = std::collections::HashSet::new();
+        let (cnt0, skipped0) =
+            plugins::write_filtered_load_order_files(&data_dir, &ptxt, &dlctxt, Some(&empty)).unwrap();
+        assert_eq!(cnt0, 0);
+        assert!(skipped0.is_empty());
+        assert_eq!(fs::read_to_string(&dlctxt).unwrap(), "");
+
+        // 2) Partial DLC + missing-master guard: enable DLCRobot + BaseMod + FarHarborPatch (without DLCCoast!)
+        let partial: std::collections::HashSet<String> = [
+            "dlcrobot.esm".into(),
+            "basemod.esp".into(),
+            "farharborpatch.esp".into(),
+        ]
+        .into_iter()
+        .collect();
+        let (cnt1, skipped1) =
+            plugins::write_filtered_load_order_files(&data_dir, &ptxt, &dlctxt, Some(&partial)).unwrap();
+        assert_eq!(cnt1, 2); // DLCRobot + BaseMod enabled; FarHarborPatch auto-skipped!
+        assert_eq!(skipped1.len(), 1);
+        assert_eq!(skipped1[0].0, "FarHarborPatch.esp");
+        assert_eq!(skipped1[0].1, "DLCCoast.esm");
+        let p_out = fs::read_to_string(&ptxt).unwrap();
+        assert!(p_out.contains("*DLCRobot.esm"));
+        assert!(p_out.contains("*BaseMod.esp"));
+        assert!(!p_out.contains("FarHarborPatch.esp"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_dxbc_mrt_pbr_and_compute() {
+        // Build a 2-output Deferred PBR MRT Pixel Shader (SV_Target0 Albedo + SV_Target1 Normal)
+        let mut isgn = Vec::new();
+        isgn.extend_from_slice(&1u32.to_le_bytes());
+        isgn.extend_from_slice(&8u32.to_le_bytes());
+        isgn.extend_from_slice(&32u32.to_le_bytes());
+        isgn.extend_from_slice(&0u32.to_le_bytes());
+        isgn.extend_from_slice(&0u32.to_le_bytes());
+        isgn.extend_from_slice(&3u32.to_le_bytes());
+        isgn.extend_from_slice(&0u32.to_le_bytes());
+        isgn.extend_from_slice(&[0x0f, 0x0f, 0, 0]);
+        isgn.extend_from_slice(b"COLOR\0\0\0\0\0\0\0");
+
+        let mut osgn = Vec::new();
+        osgn.extend_from_slice(&2u32.to_le_bytes());
+        osgn.extend_from_slice(&8u32.to_le_bytes());
+        let str_off = 8u32 + 48u32;
+        for idx in 0..2u32 {
+            osgn.extend_from_slice(&str_off.to_le_bytes());
+            osgn.extend_from_slice(&idx.to_le_bytes());
+            osgn.extend_from_slice(&0u32.to_le_bytes());
+            osgn.extend_from_slice(&3u32.to_le_bytes());
+            osgn.extend_from_slice(&idx.to_le_bytes());
+            osgn.extend_from_slice(&[0x0f, 0x0f, 0, 0]);
+        }
+        osgn.extend_from_slice(b"SV_Target\0\0\0");
+
+        let shex_w: [u32; 5] = [
+            (0u32 << 16) | (5u32 << 4),
+            5,
+            (2u32 << 24) | 104u32,
+            2,
+            (1u32 << 24) | 62u32,
+        ];
+        let mut shex = Vec::new();
+        for w in shex_w {
+            shex.extend_from_slice(&w.to_le_bytes());
+        }
+
+        let chunks: [(&[u8; 4], &[u8]); 3] = [(b"ISGN", &isgn), (b"OSGN", &osgn), (b"SHEX", &shex)];
+        let mut off = 32 + 12;
+        let mut dxbc = Vec::new();
+        dxbc.extend_from_slice(b"DXBC");
+        dxbc.extend_from_slice(&[0u8; 16]);
+        dxbc.extend_from_slice(&1u32.to_le_bytes());
+        dxbc.extend_from_slice(&0u32.to_le_bytes());
+        dxbc.extend_from_slice(&3u32.to_le_bytes());
+        for (_, c) in &chunks {
+            dxbc.extend_from_slice(&(off as u32).to_le_bytes());
+            off += 8 + c.len();
+        }
+        for (tag, c) in &chunks {
+            dxbc.extend_from_slice(*tag);
+            dxbc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            dxbc.extend_from_slice(c);
+        }
+        let (msl, info) = dxbc::translate_dxbc_to_msl(&dxbc, None).unwrap();
+        assert_eq!(info.stage, 0);
+        assert_eq!(info.output_count, 2);
+        assert!(msl.contains("struct PSOut"));
+        assert!(msl.contains("[[color(0)]]"));
+        assert!(msl.contains("[[color(1)]]"));
     }
 }

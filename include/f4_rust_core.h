@@ -86,6 +86,14 @@ int f4_plugins_write_load_order(
     const char *plugins_txt_path,
     const char *dlclist_txt_path
 );
+/* Pass enabled_csv="" for Base Game Only (0 DLCs), or comma-separated filenames for a custom subset.
+ * Automatically skips any mod whose required TES4 MAST master is absent or disabled. */
+int f4_plugins_write_filtered_load_order(
+    const char *data_dir,
+    const char *plugins_txt_path,
+    const char *dlclist_txt_path,
+    const char *enabled_csv
+);
 int f4_plugins_inspect_header(
     const char *plugin_path,
     float *out_version,

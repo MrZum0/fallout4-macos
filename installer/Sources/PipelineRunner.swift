@@ -5,7 +5,7 @@ import AppKit
 final class PipelineRunner: ObservableObject {
     @Published var selectedTab: NavTab = .steam
 
-    // Tab 1: Steam, GOG & Local Game Sources
+    // Tab 1: Steam, GOG & Local Game Sources + Modular DLC Selection
     @Published var steamUsername: String = ""
     @Published var steamInstallDir: String = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Games/Fallout4_Steam").path
@@ -15,7 +15,8 @@ final class PipelineRunner: ObservableObject {
     @Published var dropTargeted: Bool = false
     @Published var outputAppsDir: String = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Applications").path
-    @Published var includeAllDLCs: Bool = true
+    @Published var dlcMode: DlcInstallMode = .allOwned
+    @Published var dlcOptions: [OptionalDlcOption] = OptionalDlcOption.defaults()
     @Published var includeCreationClub: Bool = true
 
     // Tab 2: Graphics, Metal & Rust Core
@@ -32,13 +33,15 @@ final class PipelineRunner: ObservableObject {
     @Published var decompMode: DecompBuildMode = .full
     @Published var compilerJobs: Int = max(4, ProcessInfo.processInfo.activeProcessorCount)
 
-    // Tab 3: Steam Integration & Controls
+    // Tab 3: Steam Integration, F4SE, MO2/FOMOD & Controls
     @Published var hudTheme: HudThemeOption = .vaultGreen
     @Published var controlScheme: ControlSchemeOption = .autoGamepad
     @Published var enableSteamworks: Bool = true
     @Published var enableSteamOverlay: Bool = true
     @Published var enableSteamPlayCloud: Bool = true
     @Published var steamPlayStatusText: String = "Checking macfo4_proton registration..."
+    @Published var mo2ProfileDir: String = ""
+    @Published var modManagerStatus: String = "Optional: Import an MO2 profile or inspect a FOMOD installer (respects your DLC selection)."
 
     // Tab 4: Build, Packaging & Standalone BA2 Converter
     @Published var exportAppBundle: Bool = true
@@ -66,14 +69,77 @@ final class PipelineRunner: ObservableObject {
 
     static func initialStages() -> [PipelineStage] {
         [
-            PipelineStage(id: "scan",    title: "Scan Base Game, All 6 DLCs & BA2 Archives"),
+            PipelineStage(id: "scan",    title: "Scan Base Game, Optional DLCs & BA2 Archives"),
             PipelineStage(id: "ba2",     title: "Next-Gen BA2 v7/v8 → v1 Compat & Plugins.txt"),
             PipelineStage(id: "rust",    title: "Build Rust Acceleration Core (libf4_rust_core.a)"),
             PipelineStage(id: "decomp",  title: "Compile f4_decomp C++ → Apple Silicon ARM64 Mach-O"),
-            PipelineStage(id: "runtime", title: "Link Metal D3D11, Win32, Audio & Steam Runtime"),
+            PipelineStage(id: "runtime", title: "Link Metal 3 D3D11, EH/SEH, F4SE & Steam Runtime"),
             PipelineStage(id: "steam",   title: "Configure Steamworks, Overlay & macfo4_proton"),
             PipelineStage(id: "package", title: "Assemble, Ad-Hoc Sign Fallout 4.app & Optional DMG")
         ]
+    }
+
+    var effectiveDlcSpec: String {
+        switch dlcMode {
+        case .baseOnly:
+            return "none"
+        case .allOwned:
+            return "all"
+        case .custom:
+            let slugs = dlcOptions.filter { $0.enabled }.map { $0.slug }
+            return slugs.isEmpty ? "none" : slugs.joined(separator: ",")
+        }
+    }
+
+    var selectedOfficialDlcCount: Int {
+        switch dlcMode {
+        case .baseOnly:
+            return 0
+        case .allOwned:
+            return scanReport?.official_dlc_count ?? 6
+        case .custom:
+            return dlcOptions.filter { $0.isOfficialStoryOrWorkshop && $0.enabled }.count
+        }
+    }
+
+    var dlcBadgeText: String {
+        if dlcMode == .baseOnly { return "BASE GAME ONLY" }
+        let n = selectedOfficialDlcCount
+        if n == 0 { return "BASE GAME ONLY" }
+        return n == 6 ? "BASE + 6 DLCS" : "BASE + \(n) DLC\(n == 1 ? "" : "S")"
+    }
+
+    var steamDepotDescription: String {
+        switch dlcMode {
+        case .baseOnly:
+            return "AppID 377160 — Base Game Only (depots 377161–377164; zero DLC depots)"
+        case .allOwned:
+            return "AppID 377160 — Base Game + All 6 DLC depots (435870, 435880, 435881, 480630, 480631, 490650)"
+        case .custom:
+            let chosen = dlcOptions.filter { $0.enabled && !$0.manifest.isEmpty }
+            if chosen.isEmpty {
+                return "AppID 377160 — Base Game Only (depots 377161–377164; no DLCs checked)"
+            }
+            let ids = chosen.map { String($0.depot) }.joined(separator: ", ")
+            return "AppID 377160 — Base Game + \(chosen.count) selected DLC depot(s): \(ids)"
+        }
+    }
+
+    func isDlcEnabledInSelection(_ filename: String) -> Bool {
+        if filename.lowercased() == "fallout4.esm" { return true }
+        switch dlcMode {
+        case .baseOnly: return false
+        case .allOwned: return true
+        case .custom:
+            return dlcOptions.first(where: { $0.filename.lowercased() == filename.lowercased() })?.enabled ?? false
+        }
+    }
+
+    func setCustomDlcEnabled(_ filename: String, _ enabled: Bool) {
+        if dlcMode != .custom { dlcMode = .custom }
+        if let idx = dlcOptions.firstIndex(where: { $0.filename.lowercased() == filename.lowercased() }) {
+            dlcOptions[idx].enabled = enabled
+        }
     }
 
     var payloadRootURL: URL? {
@@ -81,7 +147,6 @@ final class PipelineRunner: ObservableObject {
            FileManager.default.fileExists(atPath: res.appendingPathComponent("quick-install.sh").path) {
             return res
         }
-        // Fallback when launched from dev workspace
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("quick-install.sh").path) {
             return cwd
@@ -119,14 +184,14 @@ final class PipelineRunner: ObservableObject {
         let baseGameGB = 3.2
         let resGB = resolution.vramEstimateMB / 1024.0
         let rustCacheGB = rustVfsCacheMB / 1024.0
-        let dlcGB = includeAllDLCs ? 0.65 : 0.0
+        let dlcGB = Double(selectedOfficialDlcCount) * 0.11
         return baseGameGB + resGB + rustCacheGB + dlcGB
     }
 
     var estimatedShaderDiskMB: Double {
         let base = enableShaderDiskCache ? 185.0 : 0.0
         let metalfxExtra = enableMetalFX ? 45.0 : 0.0
-        let dlcExtra = includeAllDLCs ? 70.0 : 0.0
+        let dlcExtra = Double(selectedOfficialDlcCount) * 11.5
         return base + metalfxExtra + dlcExtra
     }
 
@@ -203,8 +268,24 @@ final class PipelineRunner: ObservableObject {
         lastError = nil
         try? FileManager.default.createDirectory(atPath: steamInstallDir, withIntermediateDirectories: true)
 
-        let cmd = "\"\(sc)\" +@sSteamCmdForcePlatformType windows +force_install_dir \"\(steamInstallDir)\" +login \"\(user)\" +download_depot 377160 377161 7497069378349273908 +download_depot 377160 377162 5819088023757897745 +download_depot 377160 377163 5847529232406005096 +download_depot 377160 377164 2178106366609958945 +download_depot 377160 435870 1691678129192680960 +download_depot 377160 435880 1255562923187931216 +download_depot 377160 435881 1207717296920736193 +download_depot 377160 480630 5527412439359349504 +download_depot 377160 480631 6599384245424196557 +download_depot 377160 490650 4873048792354485093 +quit"
-        appendLog("Launching official SteamCMD in Terminal (Fallout 4 1.10.163 + all 6 DLC depots: 435870..490650)...")
+        var depotArgs = [
+            "+download_depot 377160 377161 7497069378349273908",
+            "+download_depot 377160 377162 5819088023757897745",
+            "+download_depot 377160 377163 5847529232406005096",
+            "+download_depot 377160 377164 2178106366609958945"
+        ]
+        if dlcMode == .allOwned {
+            for d in dlcOptions where !d.manifest.isEmpty {
+                depotArgs.append("+download_depot 377160 \(d.depot) \(d.manifest)")
+            }
+        } else if dlcMode == .custom {
+            for d in dlcOptions where d.enabled && !d.manifest.isEmpty {
+                depotArgs.append("+download_depot 377160 \(d.depot) \(d.manifest)")
+            }
+        }
+
+        let cmd = "\"\(sc)\" +@sSteamCmdForcePlatformType windows +force_install_dir \"\(steamInstallDir)\" +login \"\(user)\" \(depotArgs.joined(separator: " ")) +quit"
+        appendLog("Launching official SteamCMD in Terminal (\(steamDepotDescription))...")
         launchInTerminal(cmd)
         sourceGameDir = steamInstallDir
     }
@@ -212,8 +293,9 @@ final class PipelineRunner: ObservableObject {
     func launchGogDownload() {
         guard let payload = payloadRootURL else { return }
         let script = payload.appendingPathComponent("quick-install.sh").path
-        let cmd = "\"\(script)\" --download-gog --skip-decomp"
-        appendLog("Launching GOG GOTY (1.10.163 + all 6 DLCs) download via gogdl in Terminal...")
+        let dlcFlag = dlcMode == .baseOnly ? "--base-only" : "--dlcs \(effectiveDlcSpec)"
+        let cmd = "\"\(script)\" --download-gog \(dlcFlag) --skip-decomp"
+        appendLog("Launching GOG GOTY (1.10.163) download via gogdl in Terminal (DLC mode: \(effectiveDlcSpec))...")
         launchInTerminal(cmd)
         sourceGameDir = gogInstallDir
     }
@@ -250,9 +332,65 @@ final class PipelineRunner: ObservableObject {
             let data = out.fileHandleForReading.readDataToEndOfFile()
             let rep = try JSONDecoder().decode(DlcScanReport.self, from: data)
             scanReport = rep
-            appendLog("Scan complete: \(rep.official_dlc_count)/6 official DLCs, \(rep.ba2_v1_count) BA2 v1, \(rep.ba2_nextgen.count) Next-Gen BA2 v7/v8.")
+            if rep.official_dlc_count == 0 {
+                appendLog("Scan complete: Base Game Only (Fallout4.esm, 0 optional DLCs), \(rep.ba2_v1_count) BA2 v1, \(rep.ba2_nextgen.count) Next-Gen BA2 v7/v8.")
+            } else {
+                appendLog("Scan complete: Base + \(rep.official_dlc_count)/6 optional DLCs, \(rep.ba2_v1_count) BA2 v1, \(rep.ba2_nextgen.count) Next-Gen BA2 v7/v8.")
+            }
         } catch {
             appendLog("Scan error: \(error.localizedDescription)")
+        }
+    }
+
+    func importMo2Profile() {
+        guard let payload = payloadRootURL else { return }
+        pickFolder(title: "Select Mod Organizer 2 Profile Folder (contains plugins.txt / modlist.txt)") { dir in
+            self.mo2ProfileDir = dir
+            let tool = payload.appendingPathComponent("tools/mod_manager.py")
+            let docs = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Fallout4/UserDocuments/My Games/Fallout4").path
+            let game = self.sourceGameDir.isEmpty ? self.steamInstallDir : self.sourceGameDir
+            let proc = Process()
+            let out = Pipe()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [tool.path, "mo2-import", dir, "--game-root", game, "--user-docs", docs, "--dlcs", self.effectiveDlcSpec]
+            proc.standardOutput = out
+            proc.standardError = out
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let txt = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                self.modManagerStatus = proc.terminationStatus == 0
+                    ? "Imported MO2 profile (DLC filter: \(self.effectiveDlcSpec)) ✓"
+                    : "MO2 import failed: \(txt.prefix(120))"
+                self.appendLog("MO2 Import: \(txt)")
+            } catch {
+                self.modManagerStatus = "MO2 import error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func inspectFomodFolder() {
+        guard let payload = payloadRootURL else { return }
+        pickFolder(title: "Select Mod Folder Containing fomod/ModuleConfig.xml") { dir in
+            let tool = payload.appendingPathComponent("tools/mod_manager.py")
+            let proc = Process()
+            let out = Pipe()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [tool.path, "fomod-inspect", dir]
+            proc.standardOutput = out
+            proc.standardError = out
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let txt = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                self.modManagerStatus = txt.contains("\"valid\": true")
+                    ? "Valid FOMOD installer detected in \((dir as NSString).lastPathComponent) ✓"
+                    : "No fomod/ModuleConfig.xml found in \((dir as NSString).lastPathComponent)"
+                self.appendLog("FOMOD Inspect: \(txt)")
+            } catch {
+                self.modManagerStatus = "FOMOD inspect error: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -359,16 +497,16 @@ final class PipelineRunner: ObservableObject {
         logs.removeAll()
         stages = Self.initialStages()
         progress = 0.05
-        progressLabel = "Running MacFO4 Rust, Runtime & App self-test..."
+        progressLabel = "Running MacFO4 Rust, Runtime, F4SE & App self-test..."
         isRunning = true
 
         let quickInstall = payload.appendingPathComponent("quick-install.sh").path
         var env = buildChildEnvironment()
         env["MACFO4_APPS_DIR"] = outputAppsDir
-        launchProcess(executable: "/bin/bash",
-                      arguments: [quickInstall, "--skip-decomp", "--jobs", String(compilerJobs)],
-                      cwd: payload.path,
-                      env: env)
+        var args = [quickInstall, "--skip-decomp", "--jobs", String(compilerJobs)]
+        if dlcMode == .baseOnly { args.append("--base-only") }
+        else { args.append(contentsOf: ["--dlcs", effectiveDlcSpec]) }
+        launchProcess(executable: "/bin/bash", arguments: args, cwd: payload.path, env: env)
     }
 
     func startBuild() {
@@ -382,11 +520,17 @@ final class PipelineRunner: ObservableObject {
         summary = nil
         stages = Self.initialStages()
         progress = 0.02
-        progressLabel = "Starting native Apple Silicon Fallout 4 build..."
+        progressLabel = "Starting native Apple Silicon Fallout 4 build (\(dlcBadgeText))..."
         isRunning = true
 
         let quickInstall = payload.appendingPathComponent("quick-install.sh").path
         var args = [quickInstall, "--jobs", String(compilerJobs)]
+        if dlcMode == .baseOnly {
+            args.append("--base-only")
+        } else if dlcMode == .custom {
+            args.append(contentsOf: ["--dlcs", effectiveDlcSpec])
+        }
+        if !includeCreationClub { args.append("--no-creation-club") }
         if !enableSteamworks { args.append("--no-steam") }
         if enableSteamPlayCloud && registerSteamOnInstall && enableSteamworks { args.append("--steam-cloud") }
         if !transcodeNextGenBA2 { args.append("--no-nextgen-transcode") }
@@ -461,10 +605,10 @@ final class PipelineRunner: ObservableObject {
                         self.refreshSteamPlayStatus()
                         if self.summary == nil {
                             self.summary = BuildSummary(
-                                dlcCount: self.scanReport?.official_dlc_count ?? 6,
+                                dlcCount: self.selectedOfficialDlcCount,
                                 ba2Count: (self.scanReport?.ba2_v1_count ?? 0) + (self.scanReport?.ba2_nextgen.count ?? 0),
                                 nextGenTranscoded: self.scanReport?.ba2_nextgen.count ?? 0,
-                                nativeFns: self.decompMode == .runtimeOnly ? 0 : 269826,
+                                nativeFns: self.decompMode == .runtimeOnly ? 0 : 271000,
                                 rustCoreStatus: "ARM64 O3",
                                 steamPlayStatus: self.enableSteamPlayCloud ? "macfo4_proton" : "Standalone"
                             )

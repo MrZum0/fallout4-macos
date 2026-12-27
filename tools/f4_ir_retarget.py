@@ -72,6 +72,19 @@ SHIM_PREFIX_FUNCS = {
     '_stricmp', '_strnicmp', '_strlwr_s', '_strupr_s', '_wassert', '_errno',
     '_finite', '_isnan', '_aligned_malloc', '_aligned_free', '_splitpath_s',
     '_Xtime_get_ticks', '_access',
+    'RaiseException', '_CxxThrowException', '__CxxFrameHandler3', '__C_specific_handler',
+    'RtlLookupFunctionEntry', 'RtlVirtualUnwind', 'RtlUnwindEx', 'SetUnhandledExceptionFilter',
+    '_Xbad_function_call', '_Xlength_error', '_Xout_of_range',
+    '_Xinvalid_argument', '_Xoverflow_error', '_Xruntime_error',
+}
+
+MANGLED_SHIM_MAP = {
+    '?_Xbad_function_call@std@@YAXXZ': 'f4_shim__Xbad_function_call',
+    '?_Xlength_error@std@@YAXPEBD@Z': 'f4_shim__Xlength_error',
+    '?_Xout_of_range@std@@YAXPEBD@Z': 'f4_shim__Xout_of_range',
+    '?_Xinvalid_argument@std@@YAXPEBD@Z': 'f4_shim__Xinvalid_argument',
+    '?_Xoverflow_error@std@@YAXPEBD@Z': 'f4_shim__Xoverflow_error',
+    '?_Xruntime_error@std@@YAXPEBD@Z': 'f4_shim__Xruntime_error',
 }
 
 
@@ -157,6 +170,8 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
             return match.group(0)
         if clean in rewrite:
             return '@' + rewrite[clean]
+        if clean in MANGLED_SHIM_MAP:
+            return '@' + MANGLED_SHIM_MAP[clean]
         if clean in SHIM_PREFIX_FUNCS:
             return '@f4_shim_' + clean
         # Strip leading MSVC C++ mangling '?' if not in rewrite map so Mach-O assembler accepts it
@@ -223,10 +238,27 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
                         line = 'define linkonce_odr ' + line[len('define '):]
         out_lines.append(line)
 
-    # Ensure @__ImageBase is declared if MSVC RTTI CompleteObjectLocator references it
+    # Ensure @__ImageBase and any referenced f4dat_*/f4imp_*/f4sym_* globals are declared
     text = '\n'.join(out_lines) + '\n'
+    missing_ext: list[str] = []
     if '@__ImageBase' in text and '__ImageBase' not in defined_syms and '__ImageBase' not in seen_ext_globals:
-        text = '@__ImageBase = external global i8\n' + text
+        missing_ext.append('@__ImageBase = external global i8')
+    for m_ref in re.finditer(r'@(f4dat_[0-9a-fA-F]+|f4imp_[0-9a-fA-F]+|f4sym_[0-9a-fA-F]+)\b', text):
+        sym = m_ref.group(1)
+        if sym not in defined_syms and sym not in seen_ext_globals and sym not in seen_declares:
+            seen_ext_globals.add(sym)
+            missing_ext.append(f'@{sym} = external global i8')
+    if missing_ext:
+        decls_block = '\n'.join(missing_ext) + '\n'
+        m_triple = RE_TRIPLE.search(text)
+        if m_triple:
+            eol = text.find('\n', m_triple.end())
+            if eol != -1:
+                text = text[:eol + 1] + decls_block + text[eol + 1:]
+            else:
+                text = text + '\n' + decls_block
+        else:
+            text = decls_block + text
 
     # Filter exported list to functions actually materialized in this IR unit
     present_exports: list[tuple[str, str]] = []

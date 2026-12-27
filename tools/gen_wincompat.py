@@ -6,7 +6,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / 'include' / 'wincompat'
 
 HEADERS = {
-    'Windows.h': '#pragma once\n#include <windows.h>\n',
     'd3d11_1.h': '#pragma once\n#include <d3d11.h>\n',
     'dxgiformat.h': '#pragma once\n#include <d3d11.h>\n',
     'xmmintrin.h': '#pragma once\n#include <intrin.h>\n',

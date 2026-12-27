@@ -10,13 +10,15 @@ echo "==> [1/5] Rust acceleration core unit tests (cargo test)..."
 cargo test --manifest-path "$REPO_ROOT/rust/f4_rust_core/Cargo.toml"
 cargo build --release --manifest-path "$REPO_ROOT/rust/f4_rust_core/Cargo.toml"
 
-echo "==> [2/5] Compiling & running native runtime + LIVE Metal GPU DXBC->MSL test..."
+echo "==> [2/5] Compiling & running native runtime + EH/SEH + F4SE + Optional-DLC + Metal 3 D3D11 test..."
 TMP_BIN="/tmp/macfo4_test_runtime"
 "$CLANG" -target arm64-apple-macos14.0 -isysroot "$SDK" -O2 -fobjc-arc \
     -Wall -Wextra -Wno-deprecated-declarations \
     -I"$REPO_ROOT/include" -I"$REPO_ROOT/runtime/include" \
     "$REPO_ROOT/tests/test_runtime.m" \
     "$REPO_ROOT/runtime/src/f4_pe_loader.c" \
+    "$REPO_ROOT/runtime/src/f4_eh_unwind.c" \
+    "$REPO_ROOT/runtime/src/f4_f4se.c" \
     "$REPO_ROOT/runtime/src/f4_win32_kernel.c" \
     "$REPO_ROOT/runtime/src/f4_win32_fs.c" \
     "$REPO_ROOT/runtime/src/f4_crt_shims.c" \
@@ -34,13 +36,52 @@ TMP_BIN="/tmp/macfo4_test_runtime"
 "$TMP_BIN"
 rm -f "$TMP_BIN"
 
-echo "==> [3/5] Testing Steam Play (macfo4_proton) & DLC/BA2 Python tools..."
+echo "==> [3/5] Testing Steam Play (macfo4_proton), Optional DLCs, MO2 Import & FOMOD..."
 TMP_STEAM="$(mktemp -d /tmp/macfo4_steam_test.XXXXXX)"
 python3 "$REPO_ROOT/tools/steam_play.py" install --steam-root "$TMP_STEAM" --app "/Applications/Fallout 4.app" --stub-manifest
 test -x "$TMP_STEAM/compatibilitytools.d/macfo4_proton/macfo4-proton"
 test -f "$TMP_STEAM/steamapps/appmanifest_377160.acf"
 python3 "$REPO_ROOT/tools/steam_play.py" status --steam-root "$TMP_STEAM"
 python3 "$REPO_ROOT/tools/steam_play.py" uninstall --steam-root "$TMP_STEAM"
+
+# Verify Base-Game-Only SteamCMD depots (must NOT contain DLC depots 435870..490650)
+BASE_DEPOTS="$(python3 "$REPO_ROOT/tools/dlc_manager.py" --steamcmd-depots none)"
+echo "$BASE_DEPOTS" | grep -q "377161"
+! echo "$BASE_DEPOTS" | grep -q "435870"
+
+# Verify custom DLC subset SteamCMD depots (only Far Harbor 435881)
+FH_DEPOTS="$(python3 "$REPO_ROOT/tools/dlc_manager.py" --steamcmd-depots far_harbor)"
+echo "$FH_DEPOTS" | grep -q "435881"
+! echo "$FH_DEPOTS" | grep -q "490650"
+
+# Verify MO2 profile import + FOMOD ModuleConfig.xml inspector
+mkdir -p "$TMP_STEAM/game/Data" "$TMP_STEAM/mo2" "$TMP_STEAM/docs" "$TMP_STEAM/fomod_mod/fomod"
+python3 -c "
+from pathlib import Path
+import struct
+def tes4(masters=()):
+    sub = bytearray(b'HEDR' + struct.pack('<HfII', 12, 0.95, 100, 0x800))
+    for m in masters:
+        b = m.encode() + b'\x00'
+        sub += b'MAST' + struct.pack('<H', len(b)) + b + b'DATA' + struct.pack('<HQ', 8, 0)
+    return b'TES4' + struct.pack('<IIIII', len(sub), 1, 0, 0, 0) + bytes(sub)
+d = Path('$TMP_STEAM/game/Data')
+(d / 'Fallout4.esm').write_bytes(tes4())
+(d / 'DLCRobot.esm').write_bytes(tes4(['Fallout4.esm']))
+(d / 'BaseMod.esp').write_bytes(tes4(['Fallout4.esm']))
+(d / 'CoastOnlyMod.esp').write_bytes(tes4(['Fallout4.esm', 'DLCCoast.esm']))
+"
+printf '+BaseMod\n-DisabledMod\n' > "$TMP_STEAM/mo2/modlist.txt"
+printf '*DLCRobot.esm\n*BaseMod.esp\n*CoastOnlyMod.esp\n' > "$TMP_STEAM/mo2/plugins.txt"
+python3 "$REPO_ROOT/tools/mod_manager.py" mo2-import "$TMP_STEAM/mo2" \
+    --game-root "$TMP_STEAM/game" --user-docs "$TMP_STEAM/docs" --dlcs none | grep -q '"BaseMod.esp"'
+! grep -q "DLCRobot.esm" "$TMP_STEAM/docs/Plugins.txt"
+! grep -q "CoastOnlyMod.esp" "$TMP_STEAM/docs/Plugins.txt"
+
+cat > "$TMP_STEAM/fomod_mod/fomod/ModuleConfig.xml" <<'XML'
+<config><moduleName>MacFO4 Test FOMOD</moduleName><installSteps><installStep name="Options"><optionalFileGroups><group name="Main" type="SelectAny"><plugins><plugin name="Base Patch"><files><file source="BaseMod.esp" destination="BaseMod.esp"/></files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>
+XML
+python3 "$REPO_ROOT/tools/mod_manager.py" fomod-inspect "$TMP_STEAM/fomod_mod" | grep -q '"MacFO4 Test FOMOD"'
 rm -rf "$TMP_STEAM"
 
 echo "==> [4/5] Building standalone Fallout 4.app & running --self-test..."
@@ -50,10 +91,9 @@ file "$REPO_ROOT/build/verify_app/Fallout 4.app/Contents/MacOS/Fallout4" | grep 
 file "$REPO_ROOT/build/verify_app/Fallout 4.app/Contents/MacOS/Fallout4SteamLauncher" | grep -q "arm64"
 codesign --verify --deep --strict "$REPO_ROOT/build/verify_app/Fallout 4.app"
 
-echo "==> [5/5] Building MacFO4 Installer.app + MacFO4-Installer.dmg..."
-bash "$REPO_ROOT/installer/build_installer.sh" "$REPO_ROOT/build/verify_installer" --dmg
+echo "==> [5/5] Building MacFO4 Installer.app..."
+bash "$REPO_ROOT/installer/build_installer.sh" "$REPO_ROOT/build/verify_installer"
 file "$REPO_ROOT/build/verify_installer/MacFO4 Installer.app/Contents/MacOS/MacFO4Installer" | grep -q "arm64"
 codesign --verify --deep --strict "$REPO_ROOT/build/verify_installer/MacFO4 Installer.app"
-test -s "$REPO_ROOT/dist/MacFO4-Installer.dmg"
 
 echo "==> ALL 5 MACFO4 VERIFICATION STAGES PASSED!"

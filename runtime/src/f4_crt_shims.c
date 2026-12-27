@@ -255,6 +255,20 @@ extern int f4_shim_BinkSetSoundSystem(void *, uintptr_t);
 extern int32_t f4_shim_X3DAudioInitialize(uint32_t, float, uint8_t *);
 extern void f4_shim_X3DAudioCalculate(const uint8_t *, const void *, const void *, uint32_t, void *);
 extern int f4_shim_GFSDK_SSAO_CreateContext_D3D11(void *, void **, const void *, uint64_t);
+extern void f4_shim_RaiseException(uint32_t, uint32_t, uint32_t, const uintptr_t *);
+extern void f4_shim__CxxThrowException(void *, const void *);
+extern int32_t f4_shim___CxxFrameHandler3(void *, void *, void *, void *);
+extern int32_t f4_shim___C_specific_handler(void *, void *, void *, void *);
+extern void *f4_shim_RtlLookupFunctionEntry(uint64_t, uint64_t *, void *);
+extern void *f4_shim_RtlVirtualUnwind(uint32_t, uint64_t, uint64_t, void *, void *, void **, uint64_t *, void *);
+extern void f4_shim_RtlUnwindEx(void *, void *, void *, void *, void *, void *);
+extern void *f4_shim_SetUnhandledExceptionFilter(void *);
+extern void f4_shim__Xbad_function_call(void);
+extern void f4_shim__Xlength_error(const char *);
+extern void f4_shim__Xout_of_range(const char *);
+extern void f4_shim__Xinvalid_argument(const char *);
+extern void f4_shim__Xoverflow_error(const char *);
+extern void f4_shim__Xruntime_error(const char *);
 
 #define SHIM(n) { #n, (void *)(uintptr_t)&f4_shim_##n }
 
@@ -295,6 +309,10 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(BinkSetSoundTrack), SHIM(BinkSetVolume), SHIM(BinkOpenDirectSound), SHIM(BinkSetSoundSystem),
     SHIM(X3DAudioInitialize), SHIM(X3DAudioCalculate),
     SHIM(GFSDK_SSAO_CreateContext_D3D11),
+    SHIM(RaiseException), SHIM(_CxxThrowException), SHIM(__CxxFrameHandler3), SHIM(__C_specific_handler),
+    SHIM(RtlLookupFunctionEntry), SHIM(RtlVirtualUnwind), SHIM(RtlUnwindEx), SHIM(SetUnhandledExceptionFilter),
+    SHIM(_Xbad_function_call), SHIM(_Xlength_error), SHIM(_Xout_of_range),
+    SHIM(_Xinvalid_argument), SHIM(_Xoverflow_error), SHIM(_Xruntime_error),
 };
 
 const F4IatShimEntry *f4_get_iat_shims(size_t *out_count) {

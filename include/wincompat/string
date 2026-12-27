@@ -6,9 +6,17 @@ namespace std {
 // Exact MSVC 2012 std::basic_string 32-byte SSO layout (16-byte buf + _Mysize + _Myres)
 template <class CharT> struct char_traits {
     static size_t length(const CharT* s) { size_t n = 0; while (s && s[n]) ++n; return n; }
+    static int compare(const CharT* a, const CharT* b, size_t n) {
+        for (size_t i = 0; i < n; ++i) { if (a[i] < b[i]) return -1; if (b[i] < a[i]) return 1; }
+        return 0;
+    }
 };
 template <class CharT, class Traits = char_traits<CharT>, class Alloc = allocator<CharT>> class basic_string {
 public:
+    typedef CharT value_type;
+    typedef size_t size_type;
+    typedef CharT* iterator;
+    typedef const CharT* const_iterator;
     static constexpr size_t _BUF_SIZE = 16 / sizeof(CharT) < 1 ? 1 : 16 / sizeof(CharT);
     union _Bxty { CharT _Buf[_BUF_SIZE]; CharT *_Ptr; } _Bx;
     size_t _Mysize;
@@ -19,12 +27,53 @@ public:
         _Bx._Buf[0] = 0;
         if (s) assign(s, Traits::length(s));
     }
+    basic_string(const CharT *s, size_t n) : _Mysize(0), _Myres(_BUF_SIZE - 1) {
+        _Bx._Buf[0] = 0;
+        if (s && n) assign(s, n);
+    }
+    basic_string(const CharT *first, const CharT *last) : _Mysize(0), _Myres(_BUF_SIZE - 1) {
+        _Bx._Buf[0] = 0;
+        if (first && last && last > first) assign(first, (size_t)(last - first));
+    }
+    basic_string(size_t n, CharT c) : _Mysize(0), _Myres(_BUF_SIZE - 1) {
+        _Bx._Buf[0] = 0;
+        reserve(n);
+        CharT *p = _raw();
+        for (size_t i = 0; i < n; ++i) p[i] = c;
+        p[n] = 0; _Mysize = n;
+    }
+    basic_string(const basic_string& o) : _Mysize(0), _Myres(_BUF_SIZE - 1) {
+        _Bx._Buf[0] = 0;
+        assign(o.c_str(), o._Mysize);
+    }
+    basic_string(basic_string&& o) noexcept : _Mysize(o._Mysize), _Myres(o._Myres) {
+        if (o._Myres >= _BUF_SIZE) { _Bx._Ptr = o._Bx._Ptr; o._Myres = _BUF_SIZE - 1; o._Mysize = 0; o._Bx._Buf[0] = 0; }
+        else { memcpy(_Bx._Buf, o._Bx._Buf, sizeof(_Bx._Buf)); o._Mysize = 0; o._Bx._Buf[0] = 0; }
+    }
     ~basic_string() { if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr); }
+    basic_string& operator=(const basic_string& o) { if (this != &o) assign(o.c_str(), o._Mysize); return *this; }
+    basic_string& operator=(const CharT* s) { assign(s ? s : (const CharT*)"", s ? Traits::length(s) : 0); return *this; }
+    CharT *_raw() { return _Myres >= _BUF_SIZE ? _Bx._Ptr : _Bx._Buf; }
     const CharT *c_str() const { return _Myres >= _BUF_SIZE ? _Bx._Ptr : _Bx._Buf; }
     const CharT *data() const { return c_str(); }
+    iterator begin() { return _raw(); }
+    iterator end() { return _raw() + _Mysize; }
+    const_iterator begin() const { return c_str(); }
+    const_iterator end() const { return c_str() + _Mysize; }
+    CharT& operator[](size_t i) { return _raw()[i]; }
+    const CharT& operator[](size_t i) const { return c_str()[i]; }
     size_t size() const { return _Mysize; }
     size_t length() const { return _Mysize; }
+    size_t capacity() const { return _Myres; }
     bool empty() const { return _Mysize == 0; }
+    void clear() { _Mysize = 0; _raw()[0] = 0; }
+    void reserve(size_t n) {
+        if (n <= _Myres) return;
+        CharT *p = static_cast<CharT*>(::operator new((n + 1) * sizeof(CharT)));
+        memcpy(p, c_str(), (_Mysize + 1) * sizeof(CharT));
+        if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr);
+        _Bx._Ptr = p; _Myres = n;
+    }
     basic_string& assign(const CharT *s, size_t n) {
         if (n >= _BUF_SIZE) {
             CharT *p = static_cast<CharT*>(::operator new((n + 1) * sizeof(CharT)));
@@ -37,7 +86,38 @@ public:
         _Mysize = n;
         return *this;
     }
+    basic_string& append(const CharT *s, size_t n) {
+        if (!s || !n) return *this;
+        reserve(_Mysize + n);
+        CharT *p = _raw();
+        memcpy(p + _Mysize, s, n * sizeof(CharT));
+        _Mysize += n;
+        p[_Mysize] = 0;
+        return *this;
+    }
+    basic_string& append(const CharT *s) { return s ? append(s, Traits::length(s)) : *this; }
+    basic_string& append(const basic_string& o) { return append(o.c_str(), o._Mysize); }
+    void push_back(CharT c) { append(&c, 1); }
+    basic_string& operator+=(const basic_string& o) { return append(o); }
+    basic_string& operator+=(const CharT *s) { return append(s); }
+    basic_string& operator+=(CharT c) { push_back(c); return *this; }
+    basic_string substr(size_t pos = 0, size_t len = npos) const {
+        if (pos >= _Mysize) return basic_string();
+        size_t n = (len == npos || pos + len > _Mysize) ? (_Mysize - pos) : len;
+        return basic_string(c_str() + pos, n);
+    }
+    int compare(const basic_string& o) const {
+        size_t mn = _Mysize < o._Mysize ? _Mysize : o._Mysize;
+        int r = Traits::compare(c_str(), o.c_str(), mn);
+        return r != 0 ? r : (_Mysize < o._Mysize ? -1 : (_Mysize > o._Mysize ? 1 : 0));
+    }
 };
+template <class C, class T, class A> basic_string<C,T,A> operator+(const basic_string<C,T,A>& a, const basic_string<C,T,A>& b) { basic_string<C,T,A> r(a); r.append(b); return r; }
+template <class C, class T, class A> basic_string<C,T,A> operator+(const C* a, const basic_string<C,T,A>& b) { basic_string<C,T,A> r(a); r.append(b); return r; }
+template <class C, class T, class A> basic_string<C,T,A> operator+(const basic_string<C,T,A>& a, const C* b) { basic_string<C,T,A> r(a); r.append(b); return r; }
+template <class C, class T, class A> bool operator==(const basic_string<C,T,A>& a, const basic_string<C,T,A>& b) { return a.compare(b) == 0; }
+template <class C, class T, class A> bool operator!=(const basic_string<C,T,A>& a, const basic_string<C,T,A>& b) { return a.compare(b) != 0; }
+template <class C, class T, class A> bool operator<(const basic_string<C,T,A>& a, const basic_string<C,T,A>& b) { return a.compare(b) < 0; }
 typedef basic_string<char> string;
 typedef basic_string<wchar_t> wstring;
 }

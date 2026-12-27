@@ -35,3 +35,8 @@ typedef long long time_t;
 #ifndef __unaligned
 #define __unaligned
 #endif
+#ifdef __cplusplus
+extern "C" int atexit(void (*fn)(void));
+#else
+int atexit(void (*fn)(void));
+#endif

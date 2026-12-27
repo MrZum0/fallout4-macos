@@ -50,7 +50,7 @@ def load_units(decomp_root: Path, only: str | None = None, every: int = 1, limit
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v1\0')
+    h.update(b'macfo4-arm64-v4\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -81,7 +81,7 @@ def _compile_source_to_obj(
         '-nostdinc',
     ]
     if not is_c:
-        cmd.extend(['-nostdinc++', '-std=c++20', '-frtti', '-fno-exceptions'])
+        cmd.extend(['-nostdinc++', '-std=c++20', '-fdelayed-template-parsing', '-frtti', '-fno-exceptions'])
     cmd.extend([
         '-isystem', str(WINCOMPAT_DIR),
         '-I', str(decomp_root / 'include'),
@@ -97,6 +97,52 @@ def _compile_source_to_obj(
         win_ll = td_path / 'win.ll'
         mac_ll = td_path / 'mac.ll'
         res = subprocess.run(cmd + ['-o', str(win_ll)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0 and not is_c:
+            stderr_txt = res.stderr or ''
+            need_anon = 'because its type does not have linkage' in stderr_txt
+            need_global_spec = 'must occur at global scope' in stderr_txt
+            missing_tmpls = list(dict.fromkeys(
+                __import__('re').findall(r"no template named '([A-Za-z_][A-Za-z0-9_]*)'", stderr_txt)
+            ))
+            if need_anon or missing_tmpls or need_global_spec:
+                import re as _re
+                orig_src = src_file.read_text(encoding='utf-8', errors='replace')
+                patched_src = orig_src
+                if need_anon:
+                    patched_src = _re.sub(
+                        r'(?m)^(\s*)namespace(\s*\{)',
+                        r'\1namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\2',
+                        patched_src,
+                    )
+                if missing_tmpls:
+                    # Insert forward decl BEFORE the enclosing `template<` declaration (never inside parameter list!)
+                    src_lines = patched_src.splitlines()
+                    for tmpl in missing_tmpls:
+                        for idx, ln in enumerate(src_lines):
+                            if _re.search(rf'\b{tmpl}\s*<', ln):
+                                ins = idx
+                                while ins > 0 and not _re.match(r'^\s*template\s*<', src_lines[ins]):
+                                    ins -= 1
+                                src_lines.insert(ins, f'template <class...> class {tmpl};')
+                                break
+                    patched_src = '\n'.join(src_lines) + '\n'
+                if need_global_spec and 'namespace f4m_' in patched_src:
+                    # Unwrap single-block f4m_<hex> namespace so MSVC nested explicit template
+                    # specializations occur at global scope (safe because symbols bind by address).
+                    m_ns = _re.search(r'(?m)^namespace\s+f4m_[0-9a-fA-F]+\s*\{', patched_src)
+                    if m_ns and patched_src.count('namespace f4m_') == 1:
+                        last_brace = patched_src.rfind('}')
+                        if last_brace > m_ns.end():
+                            patched_src = (
+                                patched_src[:m_ns.start()]
+                                + patched_src[m_ns.end():last_brace]
+                                + patched_src[last_brace + 1:]
+                            )
+                if patched_src != orig_src:
+                    patched_cpp = td_path / src_file.name
+                    patched_cpp.write_text(patched_src, encoding='utf-8')
+                    retry_cmd = cmd[:-1] + [str(patched_cpp), '-o', str(win_ll)]
+                    res = subprocess.run(retry_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if res.returncode != 0:
             err = (res.stderr or res.stdout).strip().splitlines()[:6]
             return ('failed', '\n'.join(err), [])

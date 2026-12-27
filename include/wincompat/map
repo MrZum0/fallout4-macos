@@ -1,4 +1,25 @@
 #pragma once
 #include <functional>
+#include <iterator>
 #include <memory>
-namespace std { template <class K, class V, class Cmp = less<K>, class Alloc = allocator<pair<const K, V>>> class map { public: void *_Myhead; size_t _Mysize; map():_Myhead(0),_Mysize(0){} size_t size() const {return _Mysize;} bool empty() const {return _Mysize==0;} }; template <class K, class V, class Cmp = less<K>, class Alloc = allocator<pair<const K, V>>> class multimap : public map<K,V,Cmp,Alloc> {}; }
+namespace std {
+template <class K, class V, class Cmp = less<K>, class Alloc = allocator<pair<const K, V>>> class map {
+public:
+    typedef K key_type;
+    typedef V mapped_type;
+    typedef pair<const K, V> value_type;
+    typedef size_t size_type;
+    typedef value_type* iterator;
+    typedef const value_type* const_iterator;
+    void *_Myhead;
+    size_t _Mysize;
+    map() : _Myhead(0), _Mysize(0) {}
+    size_t size() const { return _Mysize; }
+    bool empty() const { return _Mysize == 0; }
+    iterator begin() { return 0; }
+    iterator end() { return 0; }
+    const_iterator begin() const { return 0; }
+    const_iterator end() const { return 0; }
+};
+template <class K, class V, class Cmp = less<K>, class Alloc = allocator<pair<const K, V>>> class multimap : public map<K,V,Cmp,Alloc> {};
+}

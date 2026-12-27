@@ -41,6 +41,7 @@ typedef struct F4PeImageInfo {
     uint32_t relocs_applied;
     uint32_t native_vtables_patched;
     uint32_t imports_resolved;
+    uint32_t data_symbols_bound;
     int valid_1_10_163;
 } F4PeImageInfo;
 
@@ -63,6 +64,13 @@ void f4_pe_unload(void);
 void *f4_pe_va_to_host(uint64_t pe_va);
 void *f4_lookup_native_fn(uint64_t pe_va);
 size_t f4_native_fn_table_count(void);
+size_t f4_pe_data_binding_count(void);
+uint32_t f4_pe_bind_data_symbols(void);
+
+/* Cross-ABI C++ EH / SEH unwind runtime */
+int f4_eh_try_invoke(void (*fn)(void *), void *ctx, uint32_t *out_exception_code);
+uint32_t f4_eh_last_exception_code(void);
+void *f4_eh_last_exception_object(void);
 
 /* IAT shim lookup */
 const F4IatShimEntry *f4_get_iat_shims(size_t *out_count);
@@ -78,13 +86,23 @@ void *f4_d3d11_get_window_layer(void);
 int f4_d3d11_init_backend(F4RenderBackend requested);
 F4RenderBackend f4_d3d11_active_backend(void);
 const char *f4_d3d11_backend_name(F4RenderBackend backend);
+int f4_d3d11_metalfx_available(void);
 int f4_metal_compile_dxbc_smoke(const uint8_t *dxbc, size_t len, char *err_buf, size_t err_cap);
+int f4_metal_render_pipeline_smoke(
+    const uint8_t *vs_dxbc, size_t vs_len,
+    const uint8_t *ps_dxbc, size_t ps_len,
+    const uint8_t *cs_dxbc, size_t cs_len,
+    uint8_t out_rgba[4],
+    float out_compute[4]
+);
 
 /* Native subsystems */
 int f4_steam_init_runtime(const char *data_dir);
 void f4_steam_shutdown_runtime(void);
 int f4_steam_is_online(void);
 int f4_steam_is_dlc_installed(uint32_t app_id);
+void f4_steam_set_base_only(int enabled);
+int f4_steam_is_base_only(void);
 void f4_input_init(void);
 void f4_input_shutdown(void);
 void f4_input_post_key(uint32_t vk, int down);

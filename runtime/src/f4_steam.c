@@ -27,6 +27,12 @@ static int g_steam_tried = 0;
 
 static F4DlcStatus g_scanned_dlcs[32];
 static int g_scanned_dlc_count = 0;
+static int g_base_only_mode = 0;
+static uint32_t g_disabled_dlc_appids[16];
+static int g_disabled_dlc_count = 0;
+static int g_has_dlclist_filter = 0;
+static char g_allowed_dlc_names[16][64];
+static int g_allowed_dlc_count = 0;
 
 /* Real Valve ARM64 libsteam_api.dylib symbols */
 static bool (*p_SteamAPI_Init)(void);
@@ -123,9 +129,47 @@ static int try_load_steam_dylib(void) {
     return 1;
 }
 
+static void load_user_dlc_policy(void) {
+    g_base_only_mode = is_flag_set("MACFO4_BASE_ONLY") ? 1 : 0;
+    g_disabled_dlc_count = 0;
+    g_has_dlclist_filter = 0;
+    g_allowed_dlc_count = 0;
+
+    const F4RuntimeConfig *cfg = f4_runtime_get_config();
+    if (!cfg || !cfg->user_docs[0]) return;
+
+    char cfg_path[1280];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/DLCList.txt", cfg->user_docs);
+    FILE *f = fopen(cfg_path, "rb");
+    if (!f) return;
+    g_has_dlclist_filter = 1;
+    char line[128];
+    while (fgets(line, sizeof(line), f) && g_allowed_dlc_count < 16) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ')) {
+            line[--len] = '\0';
+        }
+        if (len > 0 && line[0] != '#') {
+            snprintf(g_allowed_dlc_names[g_allowed_dlc_count++], 64, "%s", line);
+        }
+    }
+    fclose(f);
+}
+
+void f4_steam_set_base_only(int enabled) {
+    pthread_mutex_lock(&g_steam_mu);
+    g_base_only_mode = enabled ? 1 : 0;
+    pthread_mutex_unlock(&g_steam_mu);
+}
+
+int f4_steam_is_base_only(void) {
+    return g_base_only_mode;
+}
+
 int f4_steam_init_runtime(const char *data_dir) {
     pthread_mutex_lock(&g_steam_mu);
     configure_appid_env();
+    load_user_dlc_policy();
     if (data_dir && *data_dir) {
         int n = f4_plugins_scan_dlcs(data_dir, g_scanned_dlcs, 32);
         if (n > 0) g_scanned_dlc_count = n;
@@ -160,7 +204,33 @@ int f4_steam_is_online(void) {
     return g_steam_online;
 }
 
+static int is_dlc_allowed_by_policy(uint32_t app_id) {
+    if (app_id == 377160u) return 1; /* Base game is always allowed */
+    if (g_base_only_mode) return 0;
+    for (int i = 0; i < g_disabled_dlc_count; ++i) {
+        if (g_disabled_dlc_appids[i] == app_id) return 0;
+    }
+    if (!g_has_dlclist_filter) return 1;
+    /* Find filename corresponding to app_id and check against user's DLCList.txt */
+    const char *fname = NULL;
+    switch (app_id) {
+        case 435870u: fname = "DLCRobot.esm"; break;
+        case 435880u: fname = "DLCworkshop01.esm"; break;
+        case 435881u: fname = "DLCCoast.esm"; break;
+        case 480630u: fname = "DLCworkshop02.esm"; break;
+        case 480631u: fname = "DLCworkshop03.esm"; break;
+        case 490650u: fname = "DLCNukaWorld.esm"; break;
+        case 540810u: fname = "DLCUltraHighResolution.esm"; break;
+        default: return 1;
+    }
+    for (int i = 0; i < g_allowed_dlc_count; ++i) {
+        if (strcasecmp(g_allowed_dlc_names[i], fname) == 0) return 1;
+    }
+    return 0;
+}
+
 int f4_steam_is_dlc_installed(uint32_t app_id) {
+    if (!is_dlc_allowed_by_policy(app_id)) return 0;
     if (g_steam_online && g_real_apps && p_ISteamApps_BIsDlcInstalled) {
         if (p_ISteamApps_BIsDlcInstalled(g_real_apps, app_id)) return 1;
     }

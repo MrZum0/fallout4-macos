@@ -50,6 +50,7 @@ struct MacDisplayPreview: View {
     let fpsCap: Int
     let metalfx: Bool
     let steamOverlay: Bool
+    let dlcBadge: String
 
     var body: some View {
         let acc = theme.color
@@ -57,7 +58,7 @@ struct MacDisplayPreview: View {
             HStack {
                 badgePill(side: "METAL 3", action: metalfx ? "METALFX ON" : "NATIVE", color: acc)
                 Spacer()
-                Text("APPLE SILICON ARM64 • BASE + 6 DLCS")
+                Text("APPLE SILICON ARM64 • \(dlcBadge)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -111,7 +112,7 @@ struct MacDisplayPreview: View {
                     // Fallout 4 HUD overlay
                     VStack {
                         HStack(alignment: .top) {
-                            hudChip(top: "SANCTUARY HILLS", bottom: "COMMONWEALTH • 6 DLC", acc: acc)
+                            hudChip(top: "SANCTUARY HILLS", bottom: "COMMONWEALTH • \(dlcBadge)", acc: acc)
                             Spacer()
                             if steamOverlay {
                                 hudChip(top: "STEAM OVERLAY", bottom: "SHIFT+TAB • APP 377160", acc: Color(red: 0.34, green: 0.85, blue: 1.0))

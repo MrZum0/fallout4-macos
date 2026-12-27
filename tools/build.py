@@ -92,6 +92,8 @@ def build_app(
 
     c_sources = [
         RUNTIME_SRC / 'f4_pe_loader.c',
+        RUNTIME_SRC / 'f4_eh_unwind.c',
+        RUNTIME_SRC / 'f4_f4se.c',
         RUNTIME_SRC / 'f4_win32_kernel.c',
         RUNTIME_SRC / 'f4_win32_fs.c',
         RUNTIME_SRC / 'f4_crt_shims.c',
@@ -195,8 +197,8 @@ def build_app(
         'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'Fallout 4',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.1.0',
-        'CFBundleVersion': '1',
+        'CFBundleShortVersionString': '0.3.0',
+        'CFBundleVersion': '3',
         'LSApplicationCategoryType': 'public.app-category.games',
         'LSMinimumSystemVersion': deploy_target,
         'NSHighResolutionCapable': True,

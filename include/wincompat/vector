@@ -1,14 +1,38 @@
 #pragma once
 #include <memory>
 #include <cstring>
+#include <iterator>
 namespace std {
 // Exact MSVC 2012 std::vector 24-byte layout: {_Myfirst, _Mylast, _Myend}
 template <class T, class Alloc = allocator<T>> class vector {
 public:
     T *_Myfirst, *_Mylast, *_Myend;
-    typedef T value_type; typedef T* iterator; typedef const T* const_iterator; typedef size_t size_type;
+    typedef T value_type;
+    typedef T* iterator;
+    typedef const T* const_iterator;
+    typedef T& reference;
+    typedef const T& const_reference;
+    typedef size_t size_type;
+    typedef ptrdiff_t difference_type;
     vector() : _Myfirst(0), _Mylast(0), _Myend(0) {}
+    explicit vector(size_t n) : _Myfirst(0), _Mylast(0), _Myend(0) { resize(n); }
+    vector(size_t n, const T& v) : _Myfirst(0), _Mylast(0), _Myend(0) { resize(n, v); }
+    vector(const vector& o) : _Myfirst(0), _Mylast(0), _Myend(0) {
+        size_t sz = o.size();
+        if (sz) { reserve(sz); for (size_t i = 0; i < sz; ++i) _Myfirst[i] = o._Myfirst[i]; _Mylast = _Myfirst + sz; }
+    }
+    vector(vector&& o) noexcept : _Myfirst(o._Myfirst), _Mylast(o._Mylast), _Myend(o._Myend) {
+        o._Myfirst = o._Mylast = o._Myend = 0;
+    }
     ~vector() { if (_Myfirst) ::operator delete(_Myfirst); }
+    vector& operator=(const vector& o) {
+        if (this != &o) {
+            clear();
+            size_t sz = o.size();
+            if (sz) { reserve(sz); for (size_t i = 0; i < sz; ++i) _Myfirst[i] = o._Myfirst[i]; _Mylast = _Myfirst + sz; }
+        }
+        return *this;
+    }
     size_t size() const { return (size_t)(_Mylast - _Myfirst); }
     size_t capacity() const { return (size_t)(_Myend - _Myfirst); }
     bool empty() const { return _Myfirst == _Mylast; }
@@ -18,8 +42,14 @@ public:
     T* end() { return _Mylast; }
     const T* begin() const { return _Myfirst; }
     const T* end() const { return _Mylast; }
+    T& front() { return *_Myfirst; }
+    const T& front() const { return *_Myfirst; }
+    T& back() { return *(_Mylast - 1); }
+    const T& back() const { return *(_Mylast - 1); }
     T& operator[](size_t i) { return _Myfirst[i]; }
     const T& operator[](size_t i) const { return _Myfirst[i]; }
+    T& at(size_t i) { return _Myfirst[i]; }
+    const T& at(size_t i) const { return _Myfirst[i]; }
     void clear() { _Mylast = _Myfirst; }
     void reserve(size_t n) {
         if (n <= capacity()) return;
@@ -29,6 +59,28 @@ public:
         if (_Myfirst) ::operator delete(_Myfirst);
         _Myfirst = nb; _Mylast = nb + sz; _Myend = nb + n;
     }
+    void resize(size_t n) {
+        size_t cur = size();
+        if (n > cur) {
+            reserve(n);
+            for (size_t i = cur; i < n; ++i) _Myfirst[i] = T();
+        }
+        _Mylast = _Myfirst + n;
+    }
+    void resize(size_t n, const T& val) {
+        size_t cur = size();
+        if (n > cur) {
+            reserve(n);
+            for (size_t i = cur; i < n; ++i) _Myfirst[i] = val;
+        }
+        _Mylast = _Myfirst + n;
+    }
     void push_back(const T& v) { if (_Mylast == _Myend) reserve(capacity() ? capacity()*2 : 4); *_Mylast++ = v; }
+    void pop_back() { if (_Mylast > _Myfirst) --_Mylast; }
+    void swap(vector& o) {
+        T *a = _Myfirst, *b = _Mylast, *c = _Myend;
+        _Myfirst = o._Myfirst; _Mylast = o._Mylast; _Myend = o._Myend;
+        o._Myfirst = a; o._Mylast = b; o._Myend = c;
+    }
 };
 }

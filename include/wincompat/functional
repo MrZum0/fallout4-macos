@@ -1,16 +1,49 @@
 #pragma once
 #include <utility>
 namespace std {
+void _Xbad_function_call();
+void _Xlength_error(const char *);
+void _Xout_of_range(const char *);
+void _Xinvalid_argument(const char *);
+void _Xoverflow_error(const char *);
+void _Xruntime_error(const char *);
+
+template <class Ret, class... Args>
+class _Func_base {
+public:
+    virtual ~_Func_base() {}
+    virtual _Func_base* _Copy(void*) const = 0;
+    virtual _Func_base* _Move(void*) = 0;
+    virtual Ret _Do_call(Args&&...) = 0;
+    virtual void _Delete_this(bool) = 0;
+};
+
 template <class T> struct less { bool operator()(const T& a, const T& b) const { return a < b; } };
 template <class T> struct equal_to { bool operator()(const T& a, const T& b) const { return a == b; } };
 template <class T> struct hash { size_t operator()(const T& v) const { return static_cast<size_t>(v); } };
+
 template <class Sig> class function;
 template <class R, class... Args> class function<R(Args...)> {
     void *_storage[5];
 public:
     function() { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    function(const function& o) { for (int i = 0; i < 5; ++i) _storage[i] = o._storage[i]; }
+    function(function&& o) noexcept { for (int i = 0; i < 5; ++i) { _storage[i] = o._storage[i]; o._storage[i] = 0; } }
     template <class F> function(F&&) { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    function& operator=(const function& o) { for (int i = 0; i < 5; ++i) _storage[i] = o._storage[i]; return *this; }
     explicit operator bool() const { return _storage[4] != 0; }
+    R operator()(Args... args) const { (void)sizeof...(args); return R(); }
+};
+template <class... Args> class function<void(Args...)> {
+    void *_storage[5];
+public:
+    function() { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    function(const function& o) { for (int i = 0; i < 5; ++i) _storage[i] = o._storage[i]; }
+    function(function&& o) noexcept { for (int i = 0; i < 5; ++i) { _storage[i] = o._storage[i]; o._storage[i] = 0; } }
+    template <class F> function(F&&) { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    function& operator=(const function& o) { for (int i = 0; i < 5; ++i) _storage[i] = o._storage[i]; return *this; }
+    explicit operator bool() const { return _storage[4] != 0; }
+    void operator()(Args... args) const { (void)sizeof...(args); }
 };
 namespace placeholders {
     struct _Ph1 {}; struct _Ph2 {}; struct _Ph3 {}; struct _Ph4 {};

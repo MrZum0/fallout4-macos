@@ -1,4 +1,5 @@
 #include "f4_runtime.h"
+#include "f4_f4se.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
@@ -18,6 +19,14 @@ __attribute__((weak)) void *f4_lookup_native_fn(uint64_t pe_va) {
 }
 
 __attribute__((weak)) size_t f4_native_fn_table_count(void) {
+    return 0;
+}
+
+__attribute__((weak)) size_t f4_pe_data_binding_count(void) {
+    return 0;
+}
+
+__attribute__((weak)) uint32_t f4_pe_bind_data_symbols(void) {
     return 0;
 }
 
@@ -265,6 +274,9 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
         }
     }
 
+    /* Synchronize relocated PE .rdata/.data & IAT slots into compiled ARM64 data slots */
+    g_pe_info.data_symbols_bound = f4_pe_bind_data_symbols();
+
     if (out_info) *out_info = g_pe_info;
     return 0;
 }
@@ -321,6 +333,7 @@ int f4_runtime_init(const F4RuntimeConfig *cfg) {
         if (g_cfg.steam_enabled) {
             f4_steam_init_runtime(data_dir);
         }
+        f4_f4se_init(data_dir);
     }
     f4_d3d11_init_backend(g_cfg.backend);
     f4_xaudio2_init();
@@ -329,6 +342,7 @@ int f4_runtime_init(const F4RuntimeConfig *cfg) {
 }
 
 void f4_runtime_shutdown(void) {
+    f4_f4se_shutdown();
     f4_input_shutdown();
     f4_xaudio2_shutdown();
     f4_steam_shutdown_runtime();
