@@ -1,0 +1,3 @@
+#pragma once
+#include <string>
+namespace std { class locale { public: class facet { public: virtual ~facet() {} }; }; }

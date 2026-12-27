@@ -1,0 +1,3 @@
+#pragma once
+#include <deque>
+namespace std { template <class T, class C = deque<T>> class stack { public: C c; size_t size() const {return c.size();} bool empty() const {return c.empty();} }; }

@@ -1,0 +1,31 @@
+# Build outputs & caches
+build/
+dist/
+target/
+rust/f4_rust_core/target/
+*.o
+*.a
+*.dylib
+*.ll
+*.bc
+*.dmg
+*.sha256
+*.app/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Never commit user game files, decomp clones, or private build inputs
+.local/
+cache/
+f4_decomp/
+GameData/
+*.exe
+*.esm
+*.esp
+*.esl
+*.ba2
+*.bsa
+*.bk2
+*.fos
+*.dll

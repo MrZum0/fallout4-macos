@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Parallel incremental compiler for `momusdigital/f4_decomp` -> Apple Silicon Mach-O (.o).
+
+Compiles Fallout 4 PC 1.10.163 C++ translation units via:
+  1. `clang++ --target=aarch64-pc-windows-msvc -fms-extensions -fms-compatibility
+      -fms-compatibility-version=17.00 -nostdinc -nostdinc++ -isystem include/wincompat
+      -I <f4_decomp>/include -S -emit-llvm`
+  2. `f4_ir_retarget.retarget_ir()` (Windows ARM64 LLVM IR -> Apple Silicon macOS LLVM IR)
+  3. `clang -target arm64-apple-macos14.0 -x ir -c` -> native Mach-O `.o`
+
+Uses a SHA-256 content-addressed cache in `--cache-dir` so rebuilds only compile changed units.
+"""
+from __future__ import annotations
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import f4_ir_retarget as retarget
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WINCOMPAT_DIR = REPO_ROOT / 'include' / 'wincompat'
+
+
+def load_units(decomp_root: Path, only: str | None = None, every: int = 1, limit: int = 0) -> list[dict]:
+    units_dir = decomp_root / 'build' / 'units'
+    if not units_dir.is_dir():
+        raise SystemExit(f'f4_compile: missing build/units in {decomp_root}')
+    all_units: list[dict] = []
+    for uf in sorted(units_dir.glob('*.json')):
+        data = json.loads(uf.read_text(encoding='utf-8'))
+        items = data.get('units', list(data.values())) if isinstance(data, dict) else data
+        all_units.extend(items)
+
+    if only:
+        all_units = [u for u in all_units if only in u.get('source', '')]
+    if every > 1:
+        all_units = all_units[::every]
+    if limit > 0:
+        all_units = all_units[:limit]
+    return all_units
+
+
+def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
+    h = hashlib.sha256()
+    h.update(b'macfo4-arm64-v1\0')
+    h.update(opt_level.encode())
+    h.update(src_path.read_bytes())
+    h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
+    return h.hexdigest()[:24]
+
+
+def _compile_source_to_obj(
+    src_file: Path,
+    inc_dir: Path,
+    decomp_root: Path,
+    unit: dict,
+    out_obj: Path,
+    opt_level: str,
+    deploy_target: str,
+    is_c: bool,
+):
+    compiler = 'clang' if is_c else 'clang++'
+    cmd = [
+        compiler,
+        '--target=aarch64-pc-windows-msvc',
+        '-fms-extensions',
+        '-fms-compatibility',
+        '-fms-compatibility-version=17.00',
+        '-D_WIN64', '-D_AMD64_', '-D_M_AMD64', '-D_M_X64',
+        '-D_MSC_VER=1700', '-D_CRT_SECURE_NO_WARNINGS',
+        '-DWIN32_LEAN_AND_MEAN', '-DNOMINMAX',
+        '-D__try=if(1)', '-D__except(x)=else if(0)', '-D__finally=if(1)',
+        '-nostdinc',
+    ]
+    if not is_c:
+        cmd.extend(['-nostdinc++', '-std=c++20', '-frtti', '-fno-exceptions'])
+    cmd.extend([
+        '-isystem', str(WINCOMPAT_DIR),
+        '-I', str(decomp_root / 'include'),
+        '-I', str(decomp_root / 'third_party' / 'zlib'),
+        '-I', str(inc_dir),
+        '-Wno-everything',
+        opt_level,
+        '-S', '-emit-llvm',
+        str(src_file),
+    ])
+    with tempfile.TemporaryDirectory(prefix='f4c_') as td:
+        td_path = Path(td)
+        win_ll = td_path / 'win.ll'
+        mac_ll = td_path / 'mac.ll'
+        res = subprocess.run(cmd + ['-o', str(win_ll)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip().splitlines()[:6]
+            return ('failed', '\n'.join(err), [])
+        ir_text = win_ll.read_text(encoding='utf-8', errors='replace')
+        mac_text, exports = retarget.retarget_ir(ir_text, unit)
+        mac_ll.write_text(mac_text, encoding='utf-8')
+        res2 = retarget.compile_ir_to_macho(mac_ll, out_obj, opt_level=opt_level, deploy_target=deploy_target)
+        if res2.returncode != 0:
+            err = (res2.stderr or res2.stdout).strip().splitlines()[:6]
+            out_obj.unlink(missing_ok=True)
+            return ('ir_failed', '\n'.join(err), [])
+        return ('ok', '', exports)
+
+
+def _split_staging_blocks(text: str) -> tuple[str, list[str]]:
+    import re as _re
+    parts = _re.split(r'(?m)^(?=// @f4 0x[0-9a-fA-F]+)', text)
+    if len(parts) <= 2:
+        return ('', [])
+    return (parts[0], [p for p in parts[1:] if p.strip()])
+
+
+def compile_one_unit(args_tuple):
+    unit, decomp_root, cache_dir, opt_level, deploy_target = args_tuple
+    rel = unit.get('source', '')
+    src_path = decomp_root / rel
+    if not src_path.is_file():
+        return (rel, 'missing', f'source not found: {src_path}', None, [])
+
+    key = unit_cache_key(src_path, unit, opt_level)
+    obj_path = cache_dir / 'obj' / f'{key}.o'
+    meta_path = cache_dir / 'obj' / f'{key}.json'
+    if obj_path.is_file() and meta_path.is_file():
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        return (rel, 'cached', '', str(obj_path), meta.get('exports', []))
+
+    obj_path.parent.mkdir(parents=True, exist_ok=True)
+    is_c = src_path.suffix.lower() == '.c'
+    st, err, exports = _compile_source_to_obj(
+        src_path, src_path.parent, decomp_root, unit, obj_path, opt_level, deploy_target, is_c
+    )
+    if st == 'ok':
+        meta_path.write_text(json.dumps({'source': rel, 'exports': exports}), encoding='utf-8')
+        return (rel, 'built', '', str(obj_path), exports)
+
+    # Staging files (f4blk_*.cpp) group multiple independent f4m_<addr> namespaces in one file;
+    # if cross-namespace extern "C" signatures differ under Clang, compile each block cleanly
+    # and combine them with `ld -r` into one Mach-O relocatable object.
+    if not is_c and 'f4staging' in rel:
+        preamble, blocks = _split_staging_blocks(src_path.read_text(encoding='utf-8', errors='replace'))
+        if blocks:
+            with tempfile.TemporaryDirectory(prefix='f4split_') as sd:
+                sd_path = Path(sd)
+                sub_objs: list[str] = []
+                all_exports: list[tuple[str, str]] = []
+                for idx, blk in enumerate(blocks):
+                    b_cpp = sd_path / f'blk_{idx}.cpp'
+                    b_obj = sd_path / f'blk_{idx}.o'
+                    b_cpp.write_text(preamble + '\n' + blk, encoding='utf-8')
+                    bst, _, bexp = _compile_source_to_obj(
+                        b_cpp, src_path.parent, decomp_root, unit, b_obj, opt_level, deploy_target, False
+                    )
+                    if bst == 'ok' and b_obj.is_file():
+                        sub_objs.append(str(b_obj))
+                        all_exports.extend(bexp)
+                if sub_objs:
+                    if len(sub_objs) == 1:
+                        Path(sub_objs[0]).replace(obj_path)
+                    else:
+                        ld = subprocess.run(
+                            ['ld', '-r', '-arch', 'arm64', '-o', str(obj_path)] + sub_objs,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        )
+                        if ld.returncode != 0:
+                            obj_path.unlink(missing_ok=True)
+                            return (rel, 'ld_failed', ld.stderr.strip()[:300], None, [])
+                    # Deduplicate exports by address
+                    dedup = list(dict(all_exports).items())
+                    meta_path.write_text(json.dumps({'source': rel, 'exports': dedup}), encoding='utf-8')
+                    return (rel, 'built', '', str(obj_path), dedup)
+
+    return (rel, st, err, None, [])
+
+
+def main():
+    ap = argparse.ArgumentParser(description='Compile f4_decomp C++ units natively to Apple Silicon Mach-O')
+    ap.add_argument('--decomp', type=Path, required=True, help='Path to momusdigital/f4_decomp checkout')
+    ap.add_argument('--cache-dir', type=Path, required=True, help='Incremental object cache directory')
+    ap.add_argument('--manifest-out', type=Path, help='Output JSON manifest of compiled objects and exports')
+    ap.add_argument('--only', default=None, help='Substring filter on source paths')
+    ap.add_argument('--every', type=int, default=1, help='Compile every Kth unit')
+    ap.add_argument('--limit', type=int, default=0, help='Maximum number of units to compile')
+    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4)), help='Parallel compiler jobs')
+    ap.add_argument('--opt', default='-O2')
+    ap.add_argument('--deploy-target', default='14.0')
+    args = ap.parse_args()
+
+    units = load_units(args.decomp, only=args.only, every=args.every, limit=args.limit)
+    if not units:
+        raise SystemExit('f4_compile: no matching units selected')
+
+    args.cache_dir.mkdir(parents=True, exist_ok=True)
+    gui_mode = os.environ.get('MACFO4_GUI') == '1'
+    t0 = time.monotonic()
+
+    tasks = [(u, args.decomp, args.cache_dir, args.opt, args.deploy_target) for u in units]
+    built = cached = failed = 0
+    objects: list[str] = []
+    exports: dict[str, str] = {}
+    failures: list[dict] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = [ex.submit(compile_one_unit, t) for t in tasks]
+        total = len(futs)
+        done = 0
+        last_pct = -1
+        for fut in concurrent.futures.as_completed(futs):
+            rel, status, err, obj, exps = fut.result()
+            done += 1
+            if status == 'built':
+                built += 1
+                objects.append(obj)
+                for addr, sym in exps:
+                    exports[addr] = sym
+            elif status == 'cached':
+                cached += 1
+                objects.append(obj)
+                for addr, sym in exps:
+                    exports[addr] = sym
+            else:
+                failed += 1
+                failures.append({'source': rel, 'status': status, 'error': err})
+            pct = (done * 100) // total
+            if gui_mode and pct != last_pct:
+                last_pct = pct
+                print(f'@@PROGRESS {pct}', flush=True)
+
+    elapsed = time.monotonic() - t0
+    ok = built + cached
+    rate = (ok * 100.0 / len(units)) if units else 0.0
+    summary = {
+        'total_units': len(units),
+        'compiled': built,
+        'cached': cached,
+        'failed': failed,
+        'success_rate_pct': round(rate, 2),
+        'exported_functions': len(exports),
+        'elapsed_sec': round(elapsed, 2),
+        'objects': sorted(objects),
+        'exports': exports,
+        'sample_failures': failures[:20],
+    }
+    if args.manifest_out:
+        args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
+        args.manifest_out.write_text(json.dumps(summary, indent=2), encoding='utf-8')
+
+    print(
+        f'f4_compile: {ok}/{len(units)} units succeeded ({rate:.1f}% — '
+        f'{built} built, {cached} cached, {failed} failed), '
+        f'{len(exports)} ARM64 functions exported in {elapsed:.2f}s'
+    )
+    if failures and ok == 0:
+        for f in failures[:5]:
+            sys.stderr.write(f"  FAIL {f['source']} ({f['status']}): {f['error']}\n")
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

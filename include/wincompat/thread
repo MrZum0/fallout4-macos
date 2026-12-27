@@ -1,0 +1,3 @@
+#pragma once
+#include <cstdint>
+namespace std { class thread { public: struct id { uint32_t _id; }; }; }

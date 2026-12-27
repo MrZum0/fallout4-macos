@@ -1,0 +1,17 @@
+#pragma once
+namespace std {
+class exception {
+    const char *_msg;
+    bool _free;
+public:
+    exception() noexcept : _msg(0), _free(false) {}
+    explicit exception(const char *m) noexcept : _msg(m), _free(false) {}
+    virtual ~exception() noexcept {}
+    virtual const char *what() const noexcept { return _msg ? _msg : "exception"; }
+};
+class bad_alloc : public exception { public: bad_alloc() noexcept : exception("bad allocation") {} };
+void _Xbad_alloc();
+void _Xlength_error(const char *);
+void _Xout_of_range(const char *);
+void _Xbad_function_call();
+}

@@ -1,0 +1,3 @@
+#pragma once
+#include <math.h>
+namespace std { using ::sin; using ::cos; using ::tan; using ::asin; using ::acos; using ::atan; using ::atan2; using ::exp; using ::log; using ::log10; using ::pow; using ::sqrt; using ::ceil; using ::floor; using ::fabs; using ::fmod; using ::sinf; using ::cosf; using ::tanf; using ::sqrtf; using ::fabsf; using ::floorf; using ::ceilf; using ::powf; using ::atan2f; inline float abs(float x){return fabsf(x);} inline double abs(double x){return fabs(x);} }

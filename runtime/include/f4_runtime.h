@@ -1,0 +1,99 @@
+#ifndef F4_RUNTIME_H
+#define F4_RUNTIME_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include "f4_rust_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum F4RenderBackend {
+    F4_BACKEND_AUTO = 0,
+    F4_BACKEND_METAL_NATIVE = 1,
+    F4_BACKEND_DXMT = 2
+} F4RenderBackend;
+
+typedef struct F4RuntimeConfig {
+    char game_root[1024];
+    char user_docs[1024];
+    char shader_cache_dir[1024];
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps_cap;
+    int borderless;
+    int vsync;
+    int metalfx_upscale;
+    int steam_enabled;
+    F4RenderBackend backend;
+} F4RuntimeConfig;
+
+typedef struct F4PeImageInfo {
+    uint64_t pe_image_base;
+    uint64_t host_image_base;
+    uint32_t size_of_image;
+    uint32_t entry_rva;
+    uint32_t text_rva;
+    uint32_t text_size;
+    uint32_t probes_matched;
+    uint32_t relocs_applied;
+    uint32_t native_vtables_patched;
+    uint32_t imports_resolved;
+    int valid_1_10_163;
+} F4PeImageInfo;
+
+typedef struct F4IatShimEntry {
+    const char *name;
+    void *fn;
+} F4IatShimEntry;
+
+/* Runtime lifecycle & config */
+void f4_runtime_set_config(const F4RuntimeConfig *cfg);
+const F4RuntimeConfig *f4_runtime_get_config(void);
+int f4_runtime_init(const F4RuntimeConfig *cfg);
+void f4_runtime_shutdown(void);
+F4VfsHandle *f4_runtime_get_vfs(void);
+
+/* PE loader & function table */
+int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_info);
+int f4_pe_load_image(const char *exe_path, F4PeImageInfo *out_info);
+void f4_pe_unload(void);
+void *f4_pe_va_to_host(uint64_t pe_va);
+void *f4_lookup_native_fn(uint64_t pe_va);
+size_t f4_native_fn_table_count(void);
+
+/* IAT shim lookup */
+const F4IatShimEntry *f4_get_iat_shims(size_t *out_count);
+void *f4_lookup_iat_shim_by_name(const char *name);
+
+/* TEB / TLS intrinsics runtime support */
+void *f4_get_teb(void);
+uint64_t f4_read_gs_qword(uint32_t offset);
+
+/* D3D11 / Metal / DXMT bridge */
+void f4_d3d11_bind_window_layer(void *ca_metal_layer, uint32_t width, uint32_t height);
+void *f4_d3d11_get_window_layer(void);
+int f4_d3d11_init_backend(F4RenderBackend requested);
+F4RenderBackend f4_d3d11_active_backend(void);
+const char *f4_d3d11_backend_name(F4RenderBackend backend);
+int f4_metal_compile_dxbc_smoke(const uint8_t *dxbc, size_t len, char *err_buf, size_t err_cap);
+
+/* Native subsystems */
+int f4_steam_init_runtime(const char *data_dir);
+void f4_steam_shutdown_runtime(void);
+int f4_steam_is_online(void);
+int f4_steam_is_dlc_installed(uint32_t app_id);
+void f4_input_init(void);
+void f4_input_shutdown(void);
+void f4_input_post_key(uint32_t vk, int down);
+void f4_input_post_mouse_delta(float dx, float dy);
+int f4_xaudio2_init(void);
+void f4_xaudio2_shutdown(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* F4_RUNTIME_H */

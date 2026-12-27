@@ -1,0 +1,23 @@
+name: CI (Apple Silicon macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner & Rust toolchain
+        run: |
+          uname -a
+          clang --version
+          rustc --version
+          cargo --version
+
+      - name: Run full MacFO4 Rust, Runtime, Metal GPU & Bundle test suite
+        run: bash tests/run_all_tests.sh

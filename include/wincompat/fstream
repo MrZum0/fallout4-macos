@@ -1,0 +1,3 @@
+#pragma once
+#include <iostream>
+namespace std { template <class C, class T = char_traits<C>> class basic_ifstream : public basic_istream<C,T> {}; template <class C, class T = char_traits<C>> class basic_ofstream : public basic_ostream<C,T> {}; typedef basic_ifstream<char> ifstream; typedef basic_ofstream<char> ofstream; }

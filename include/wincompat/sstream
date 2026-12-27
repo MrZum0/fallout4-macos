@@ -1,0 +1,3 @@
+#pragma once
+#include <iostream>
+namespace std { template <class C, class T, class A> class basic_stringstream : public basic_istream<C,T>, public basic_ostream<C,T> { public: basic_string<C,T,A> str() const { return basic_string<C,T,A>(); } }; template <class C, class T = char_traits<C>, class A = allocator<C>> class basic_ostringstream : public basic_ostream<C,T> { public: basic_string<C,T,A> str() const { return basic_string<C,T,A>(); } }; typedef basic_ostringstream<char> ostringstream; }

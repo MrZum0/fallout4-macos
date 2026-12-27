@@ -1,0 +1,4 @@
+#pragma once
+#include <stddef.h>
+typedef long off_t;
+typedef unsigned short mode_t;

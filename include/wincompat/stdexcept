@@ -1,0 +1,3 @@
+#pragma once
+#include <exception>
+namespace std { class runtime_error : public exception { public: explicit runtime_error(const char *m) : exception(m) {} }; class logic_error : public exception { public: explicit logic_error(const char *m) : exception(m) {} }; class out_of_range : public logic_error { public: explicit out_of_range(const char *m) : logic_error(m) {} }; class length_error : public logic_error { public: explicit length_error(const char *m) : logic_error(m) {} }; }

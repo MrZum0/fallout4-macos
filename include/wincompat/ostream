@@ -1,0 +1,3 @@
+#pragma once
+#include <istream>
+namespace std { template <class C, class T> class basic_ostream : virtual public basic_ios<C, T> { public: virtual ~basic_ostream() {} basic_ostream& operator<<(const char*) { return *this; } basic_ostream& operator<<(int) { return *this; } }; }

@@ -1,0 +1,3 @@
+#pragma once
+#include <streambuf>
+namespace std { template <class C, class T> class basic_ios : public ios_base { public: virtual ~basic_ios() {} }; template <class C, class T> class basic_istream : virtual public basic_ios<C, T> { public: virtual ~basic_istream() {} }; }

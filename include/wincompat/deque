@@ -1,0 +1,3 @@
+#pragma once
+#include <memory>
+namespace std { template <class T, class Alloc = allocator<T>> class deque { public: void *_Map; size_t _Mapsize, _Myoff, _Mysize; deque():_Map(0),_Mapsize(0),_Myoff(0),_Mysize(0){} size_t size() const {return _Mysize;} bool empty() const {return _Mysize==0;} }; }

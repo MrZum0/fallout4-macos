@@ -1,0 +1,43 @@
+#pragma once
+#include <cstddef>
+#include <cstring>
+#include <memory>
+namespace std {
+// Exact MSVC 2012 std::basic_string 32-byte SSO layout (16-byte buf + _Mysize + _Myres)
+template <class CharT> struct char_traits {
+    static size_t length(const CharT* s) { size_t n = 0; while (s && s[n]) ++n; return n; }
+};
+template <class CharT, class Traits = char_traits<CharT>, class Alloc = allocator<CharT>> class basic_string {
+public:
+    static constexpr size_t _BUF_SIZE = 16 / sizeof(CharT) < 1 ? 1 : 16 / sizeof(CharT);
+    union _Bxty { CharT _Buf[_BUF_SIZE]; CharT *_Ptr; } _Bx;
+    size_t _Mysize;
+    size_t _Myres;
+    static constexpr size_t npos = (size_t)-1;
+    basic_string() : _Mysize(0), _Myres(_BUF_SIZE - 1) { _Bx._Buf[0] = 0; }
+    basic_string(const CharT *s) : _Mysize(0), _Myres(_BUF_SIZE - 1) {
+        _Bx._Buf[0] = 0;
+        if (s) assign(s, Traits::length(s));
+    }
+    ~basic_string() { if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr); }
+    const CharT *c_str() const { return _Myres >= _BUF_SIZE ? _Bx._Ptr : _Bx._Buf; }
+    const CharT *data() const { return c_str(); }
+    size_t size() const { return _Mysize; }
+    size_t length() const { return _Mysize; }
+    bool empty() const { return _Mysize == 0; }
+    basic_string& assign(const CharT *s, size_t n) {
+        if (n >= _BUF_SIZE) {
+            CharT *p = static_cast<CharT*>(::operator new((n + 1) * sizeof(CharT)));
+            memcpy(p, s, n * sizeof(CharT)); p[n] = 0;
+            if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr);
+            _Bx._Ptr = p; _Myres = n;
+        } else {
+            memcpy(_Bx._Buf, s, n * sizeof(CharT)); _Bx._Buf[n] = 0;
+        }
+        _Mysize = n;
+        return *this;
+    }
+};
+typedef basic_string<char> string;
+typedef basic_string<wchar_t> wstring;
+}

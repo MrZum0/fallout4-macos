@@ -1,0 +1,3 @@
+#pragma once
+#include <cstdint>
+namespace std { namespace chrono { template <class Rep> struct duration { Rep _r; Rep count() const { return _r; } }; typedef duration<int64_t> nanoseconds; typedef duration<int64_t> microseconds; typedef duration<int64_t> milliseconds; typedef duration<int64_t> seconds; } }

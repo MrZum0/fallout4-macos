@@ -1,0 +1,19 @@
+[package]
+name = "f4_rust_core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "High-performance Rust acceleration core for MacFO4 (Apple Silicon native Fallout 4 port)"
+
+[lib]
+name = "f4_rust_core"
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1

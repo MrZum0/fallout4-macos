@@ -1,0 +1,3 @@
+#pragma once
+#include <stdexcept>
+namespace std { class error_code { public: int val_; const void *cat_; }; class system_error : public runtime_error { public: explicit system_error(const char *m) : runtime_error(m) {} }; }

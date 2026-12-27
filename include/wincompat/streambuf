@@ -1,0 +1,3 @@
+#pragma once
+#include <iosfwd>
+namespace std { template <class C, class T> class basic_streambuf { public: virtual ~basic_streambuf() {} }; }

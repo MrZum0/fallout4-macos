@@ -1,0 +1,21 @@
+#pragma once
+#include <utility>
+namespace std {
+template <class T> struct less { bool operator()(const T& a, const T& b) const { return a < b; } };
+template <class T> struct equal_to { bool operator()(const T& a, const T& b) const { return a == b; } };
+template <class T> struct hash { size_t operator()(const T& v) const { return static_cast<size_t>(v); } };
+template <class Sig> class function;
+template <class R, class... Args> class function<R(Args...)> {
+    void *_storage[5];
+public:
+    function() { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    template <class F> function(F&&) { for (int i = 0; i < 5; ++i) _storage[i] = 0; }
+    explicit operator bool() const { return _storage[4] != 0; }
+};
+namespace placeholders {
+    struct _Ph1 {}; struct _Ph2 {}; struct _Ph3 {}; struct _Ph4 {};
+    static constexpr _Ph1 _1{}; static constexpr _Ph2 _2{}; static constexpr _Ph3 _3{}; static constexpr _Ph4 _4{};
+}
+template <class F, class... Args> struct _Binder { template <class... CallArgs> void operator()(CallArgs&&...) const {} };
+template <class F, class... Args> _Binder<F, Args...> bind(F&&, Args&&...) { return _Binder<F, Args...>{}; }
+}

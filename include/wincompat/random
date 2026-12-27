@@ -1,0 +1,3 @@
+#pragma once
+#include <cstdint>
+namespace std { class mt19937 { uint32_t _state; public: mt19937(uint32_t s = 5489u) : _state(s) {} uint32_t operator()() { _state = _state * 1664525u + 1013904223u; return _state; } }; }

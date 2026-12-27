@@ -1,0 +1,9 @@
+#pragma once
+#include <utility>
+namespace std {
+template <class T> const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template <class T> const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template <class It, class T> void fill(It first, It last, const T& val) { for (; first != last; ++first) *first = val; }
+template <class In, class Out> Out copy(In first, In last, Out dst) { for (; first != last; ++first, ++dst) *dst = *first; return dst; }
+template <class It, class T> It find(It first, It last, const T& val) { for (; first != last; ++first) if (*first == val) return first; return last; }
+}

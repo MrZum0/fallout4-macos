@@ -1,0 +1,4 @@
+#pragma once
+#include <functional>
+#include <memory>
+namespace std { template <class K, class Cmp = less<K>, class Alloc = allocator<K>> class set { public: void *_Myhead; size_t _Mysize; set():_Myhead(0),_Mysize(0){} size_t size() const {return _Mysize;} bool empty() const {return _Mysize==0;} }; }

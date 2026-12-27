@@ -1,0 +1,30 @@
+#pragma once
+#include <cstddef>
+#include <new>
+#include <utility>
+namespace std {
+template <class T> struct allocator {
+    typedef T value_type; typedef T* pointer; typedef const T* const_pointer; typedef size_t size_type;
+    template <class U> struct rebind { typedef allocator<U> other; };
+    T* allocate(size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+    void deallocate(T* p, size_t) { ::operator delete(p); }
+};
+template <class T> struct default_delete { void operator()(T* p) const { delete p; } };
+template <class T, class D = default_delete<T>> class unique_ptr {
+    T* _p;
+public:
+    unique_ptr(T* p = 0) : _p(p) {}
+    ~unique_ptr() { delete _p; }
+    T* get() const { return _p; }
+    T* operator->() const { return _p; }
+    T& operator*() const { return *_p; }
+    explicit operator bool() const { return _p != 0; }
+};
+template <class T> class shared_ptr {
+    T* _ptr; void* _rep;
+public:
+    shared_ptr() : _ptr(0), _rep(0) {}
+    T* get() const { return _ptr; }
+    T* operator->() const { return _ptr; }
+};
+}

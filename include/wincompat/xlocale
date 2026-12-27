@@ -1,0 +1,3 @@
+#pragma once
+#include <locale>
+namespace std { class _Lockit { int _locktype; public: explicit _Lockit(int t = 0); ~_Lockit(); }; }
