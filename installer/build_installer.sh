@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds "MacFO4 Installer.app" (native Apple Silicon macOS 14+ GUI Installer)
-# and optionally packages "MacFO4-Installer.dmg" + SHA-256 + installer-version.json.
+# Builds "MacFO4 Installer.app" (native Apple Silicon macOS 14+ SwiftUI Builder & Installer,
+# modeled after MrZum0/fnv-psp's dark-mode NavigationSplitView Builder UI)
+# and optionally packages "MacFO4-Installer.dmg" + SHA-256 checksum.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,8 +20,6 @@ if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
     exit 1
 fi
 
-SDK="$(xcrun --sdk macosx --show-sdk-path)"
-CLANG="$(xcrun --sdk macosx --find clang)"
 DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macfo4-installer-build.XXXXXX")"
@@ -31,12 +30,20 @@ python3 "$REPO_ROOT/tools/app_icon.py" \
     "$REPO_ROOT/macos/Assets/AppIcon-Installer.png" \
     "$TMP_DIR/AppIcon.icns"
 
-echo "==> Compiling MacFO4Installer.m + F4TaskRunner.m (arm64, macOS ${DEPLOY_TARGET}+)..."
-"$CLANG" -target "arm64-apple-macos${DEPLOY_TARGET}" -isysroot "$SDK" \
-    -O2 -fobjc-arc -Wall -Wextra -Wno-deprecated-declarations \
-    -I"$SCRIPT_DIR" \
-    -framework AppKit -framework UniformTypeIdentifiers -lutil \
-    "$SCRIPT_DIR/MacFO4Installer.m" "$SCRIPT_DIR/F4TaskRunner.m" \
+echo "==> Compiling SwiftUI MacFO4 Installer (arm64, macOS ${DEPLOY_TARGET}+)..."
+swiftc \
+    -O \
+    -swift-version 5 \
+    -target "arm64-apple-macosx${DEPLOY_TARGET}" \
+    -framework SwiftUI \
+    -framework AppKit \
+    -framework Foundation \
+    -framework UniformTypeIdentifiers \
+    "$SCRIPT_DIR/Sources/Models.swift" \
+    "$SCRIPT_DIR/Sources/Components.swift" \
+    "$SCRIPT_DIR/Sources/PipelineRunner.swift" \
+    "$SCRIPT_DIR/Sources/ContentView.swift" \
+    "$SCRIPT_DIR/Sources/AppMain.swift" \
     -o "$TMP_DIR/MacFO4Installer"
 
 echo "==> Assembling $APP_BUNDLE..."
@@ -47,13 +54,13 @@ cp "$TMP_DIR/MacFO4Installer" "$MACOS_DIR/MacFO4Installer"
 chmod 755 "$MACOS_DIR/MacFO4Installer"
 cp "$TMP_DIR/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
-# Bundle self-contained MacFO4 source payload required by quick-install.sh
+# Bundle self-contained MacFO4 source payload required by quick-install.sh & GUI tools
 cp "$REPO_ROOT/quick-install.sh" "$PAYLOAD/quick-install.sh"
 chmod 755 "$PAYLOAD/quick-install.sh"
 for f in LICENSE README.md; do
     [[ -f "$REPO_ROOT/$f" ]] && cp "$REPO_ROOT/$f" "$PAYLOAD/$f"
 done
-for d in include runtime macos tools rust; do
+for d in include runtime macos tools rust docs; do
     if [[ -d "$REPO_ROOT/$d" ]]; then
         rsync -a --exclude '.git' --exclude '__pycache__' --exclude '*.pyc' \
             --exclude '.DS_Store' --exclude 'target' \
@@ -86,7 +93,7 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleVersion</key>
 	<string>${COMMIT_SHA}</string>
 	<key>MacFO4CommitSHA</key>
@@ -97,6 +104,8 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<string>${DEPLOY_TARGET}</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
 </dict>
 </plist>
 PLIST
@@ -106,6 +115,7 @@ printf 'APPL????' >"$CONTENTS/PkgInfo"
 echo "==> Ad-hoc signing $APP_BUNDLE..."
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
 codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 echo "==> Built: $APP_BUNDLE"
 
 if [[ "$MAKE_DMG" == "--dmg" ]]; then

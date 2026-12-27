@@ -19,14 +19,19 @@
 
 ## Quick Start
 
-### Option 1 — Graphical Installer (Recommended)
+### Option 1 — Graphical Installer (Recommended — Native SwiftUI Builder)
 1. Download **`MacFO4-Installer.dmg`** from [GitHub Releases](../../releases/latest).
 2. Open the DMG and drag **`MacFO4 Installer.app`** to `/Applications`.
 3. Because the app is ad-hoc signed, clear quarantine on first launch:
    ```bash
    xattr -cr "/Applications/MacFO4 Installer.app"
    ```
-4. Launch **MacFO4 Installer**, drag-and-drop your *Fallout 4* PC folder (or choose **Steam (`steamcmd`)** / **GOG GOTY (`gogdl`)**), leave **Steam Play (`macfo4_proton`)** checked if you want Steam Overlay & Auto-Cloud, and click **Build & Install**.
+4. Launch **MacFO4 Installer** (5-tab dark-mode Pip-Boy SwiftUI builder modeled after [`MrZum0/fnv-psp`](https://github.com/MrZum0/fnv-psp)):
+   - **Steam & Sources**: Launch interactive SteamCMD (`1.10.163` + all 6 DLC depots) or GOG GOTY (`gogdl`), or drag-and-drop / Auto-Detect a local Fallout 4 folder with live All-6-DLC & BA2 v7/v8 scanning.
+   - **Graphics & Rust Core**: Tune Apple Silicon Unified Memory & shader cache gauges, Metal 3 / DXMT backend, MetalFX spatial upscaling, Rust LRU cache & slab allocator, and `f4_decomp` build mode.
+   - **Steam & Controls**: Live macOS display / Pip-Boy HUD theme preview, DualSense/Xbox/MFi `GameController` mapping, Steam Overlay (`gameoverlayrenderer.dylib`), and one-click `macfo4_proton` Steam Play + Auto-Cloud registration.
+   - **Build & Install**: Real-time 7-stage pipeline checklist, Build Summary stat badges, standalone Next-Gen BA2 v7/v8 → v1 converter, and monospaced live Build Log.
+   - **Roadmap**: Live parity audit from `v0.2.0` to `v1.0.0`.
 
 ### Option 2 — Terminal Script
 ```bash

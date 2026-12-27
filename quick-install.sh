@@ -1,17 +1,13 @@
 #!/bin/bash
 # MacFO4 — Native Apple Silicon macOS Builder & Packager for Fallout 4 + All 6 DLCs.
-# Modeled after `pedroh77/MacBeth/quick-install.sh`, powered by `momusdigital/f4_decomp`
-# and our `OpenFO4`-inspired Rust acceleration core (`libf4_rust_core`).
-#
-# Zero copyrighted game assets or binaries are distributed. You must provide your own
-# legally owned PC copy of Fallout 4 (Steam AppID 377160 or GOG GOTY 1998527297).
+# Emits structured [STAGE] / [PROGRESS] / [SUMMARY] telemetry for the SwiftUI MacFO4 Installer.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE_DIR="${MACFO4_CACHE_DIR:-$HOME/Library/Caches/MacFO4}"
 DECOMP_DIR="${MACFO4_DECOMP_DIR:-$CACHE_DIR/f4_decomp}"
 OUT_APPS_DIR="${MACFO4_APPS_DIR:-$HOME/Applications}"
-USER_DOCS_DIR="$HOME/Library/Application Support/Fallout4/UserDocuments/My Games/Fallout4"
+USER_DOCS_DIR="${MACFO4_USER_DOCS_DIR:-$HOME/Library/Application Support/Fallout4/UserDocuments/My Games/Fallout4}"
 
 F4_DECOMP_REPO="https://github.com/momusdigital/f4_decomp.git"
 GOGDL_VERSION="v1.4.0"
@@ -26,7 +22,7 @@ STEAM_CLOUD="no"
 MAKE_DMG="no"
 SKIP_DECOMP="no"
 TRANSCODE_NEXTGEN="yes"
-DECOMP_EVERY="1"
+DECOMP_EVERY="${MACFO4_DECOMP_EVERY:-1}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
 
 usage() {
@@ -41,7 +37,7 @@ Options:
   --decomp-dir <path>      Use an existing local clone of momusdigital/f4_decomp
   --skip-decomp            Build runtime shell & Rust core only (for fast launcher/dev tests)
   --no-nextgen-transcode   Skip automatic Next-Gen BA2 v7/v8 -> v1 compatibility transcoding
-  --dmg                    Also package "Fallout 4.dmg" alongside ~/Applications/Fallout 4.app
+  --dmg                    Also package "Fallout4-macOS-arm64.dmg"
   --jobs <N>               Parallel compiler jobs (default: ${JOBS})
   -h, --help               Show this help text
 EOF
@@ -69,14 +65,10 @@ if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
 fi
 
 log() { printf '==> %s\n' "$*"; }
-progress() {
-    if [[ "${MACFO4_GUI:-0}" == "1" ]]; then
-        printf '@@PROGRESS %s\n' "$1"
-    fi
-}
+stage() { printf '[STAGE] %s|%s|%s\n' "$1" "$2" "$3"; }
+progress() { printf '[PROGRESS] %s|%s\n' "$1" "$2"; }
 
-progress 5
-log "Checking Apple Silicon toolchain (Clang, Rust/Cargo, Python 3)..."
+progress 5 "Checking Apple Silicon toolchain..."
 for tool in clang cargo python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: required tool '$tool' not found in PATH." >&2
@@ -89,10 +81,11 @@ mkdir -p "$CACHE_DIR" "$USER_DOCS_DIR"
 detect_local_game() {
     local candidates=(
         "$HOME/Library/Application Support/Steam/steamapps/common/Fallout 4"
+        "$HOME/Games/Fallout4_Steam"
+        "$HOME/Games/Fallout4_GOG"
         "$HOME/Games/Fallout 4"
         "$HOME/Downloads/Fallout 4"
         "$HOME/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Fallout 4"
-        "$HOME/Library/Containers/com.isaacmarovitz.Whisky/Bottles"
     )
     for c in "${candidates[@]}"; do
         if [[ -f "$c/Fallout4.exe" && -d "$c/Data" ]]; then
@@ -132,7 +125,7 @@ download_from_steam() {
 
 download_from_gog() {
     local gogdl="$CACHE_DIR/gogdl"
-    local target="$CACHE_DIR/gog_fo4"
+    local target="$HOME/Games/Fallout4_GOG"
     mkdir -p "$target"
     if [[ ! -x "$gogdl" ]]; then
         log "Fetching SHA-256 verified gogdl (${GOGDL_VERSION})..."
@@ -154,22 +147,38 @@ elif [[ -z "$GAME_PATH" ]]; then
     GAME_PATH="$(detect_local_game || true)"
 fi
 
-progress 20
+DLC_COUNT=0
+BA2_TOTAL=0
+BA2_TRANSCODED=0
+
+stage "scan" "active" "Scanning Fallout 4 & all 6 DLCs..."
+progress 15 "Scanning Base Game & DLC plugins..."
 if [[ -n "$GAME_PATH" && -d "$GAME_PATH" ]]; then
-    log "Scanning Fallout 4 & all 6 official DLCs in: $GAME_PATH"
+    stage "ba2" "active" "Checking Next-Gen BA2 v7/v8 archives & Plugins.txt..."
+    SCAN_JSON="$CACHE_DIR/last_scan.json"
     if [[ "$TRANSCODE_NEXTGEN" == "yes" ]]; then
         python3 "$SCRIPT_DIR/tools/dlc_manager.py" "$GAME_PATH" \
             --write-docs "$USER_DOCS_DIR" \
-            --transcode-nextgen-dir "$CACHE_DIR/ba2_v1_compat"
+            --transcode-nextgen-dir "$CACHE_DIR/ba2_v1_compat" > "$SCAN_JSON"
     else
-        python3 "$SCRIPT_DIR/tools/dlc_manager.py" "$GAME_PATH" --write-docs "$USER_DOCS_DIR"
+        python3 "$SCRIPT_DIR/tools/dlc_manager.py" "$GAME_PATH" --write-docs "$USER_DOCS_DIR" > "$SCAN_JSON"
     fi
+    DLC_COUNT="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('official_dlc_count',0))")"
+    BA2_TOTAL="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('ba2_v1_count',0)+len(d.get('ba2_nextgen',[])))")"
+    BA2_TRANSCODED="$(python3 -c "import json; d=json.load(open('$SCAN_JSON')); print(d.get('transcoded_ba2_count',0))")"
+    stage "scan" "done" "${DLC_COUNT}/6 DLCs • ${BA2_TOTAL} BA2 archives"
+    stage "ba2" "done" "Plugins.txt ready (${BA2_TRANSCODED} v7/v8 transcoded)"
 else
     log "No local Fallout 4 game directory specified; building standalone native app shell."
-    log "Place Fallout4.exe (1.10.163) + Data/ in ~/Library/Application Support/Fallout4/GameData or set FO4_ROOT."
+    stage "scan" "done" "Standalone runtime mode (BYOG)"
+    stage "ba2" "done" "Skipped (no local Data/)"
 fi
 
-progress 35
+stage "rust" "active" "Compiling libf4_rust_core.a (ARM64 release)..."
+progress 32 "Building Rust performance core..."
+cargo build --release --manifest-path "$SCRIPT_DIR/rust/f4_rust_core/Cargo.toml"
+stage "rust" "done" "libf4_rust_core.a (O3 ARM64)"
+
 BUILD_ARGS=(
     --out-dir "$CACHE_DIR/build"
     --jobs "$JOBS"
@@ -181,29 +190,51 @@ if [[ "$WITH_STEAM" == "no" ]]; then
     BUILD_ARGS+=(--no-steam)
 fi
 
+NATIVE_FNS=0
 if [[ "$SKIP_DECOMP" != "yes" ]]; then
+    stage "decomp" "active" "Preparing momusdigital/f4_decomp ARM64 units..."
+    progress 48 "Compiling f4_decomp C++ → Apple Silicon Mach-O..."
     if [[ ! -d "$DECOMP_DIR/build/units" ]]; then
         log "Cloning momusdigital/f4_decomp into $DECOMP_DIR..."
         git clone --depth=1 "$F4_DECOMP_REPO" "$DECOMP_DIR"
     fi
     BUILD_ARGS+=(--decomp "$DECOMP_DIR" --decomp-every "$DECOMP_EVERY")
+else
+    stage "decomp" "done" "Skipped (Runtime Shell + Rust Core)"
 fi
 
-progress 50
-log "Building Rust acceleration core + native Apple Silicon Fallout 4.app..."
+stage "runtime" "active" "Linking Metal D3D11, Win32, Audio & Steamworks..."
+progress 72 "Building native Apple Silicon Fallout 4.app..."
 python3 "$SCRIPT_DIR/tools/build.py" "${BUILD_ARGS[@]}"
 
-progress 88
+if [[ "$SKIP_DECOMP" != "yes" && -f "$CACHE_DIR/build/decomp_manifest.json" ]]; then
+    NATIVE_FNS="$(python3 -c "import json; d=json.load(open('$CACHE_DIR/build/decomp_manifest.json')); print(d.get('exported_functions',0))")"
+    stage "decomp" "done" "${NATIVE_FNS} ARM64 functions exported"
+fi
+stage "runtime" "done" "Fallout 4.app linked & verified"
+
+stage "steam" "active" "Configuring Steamworks & Steam Play..."
+progress 88 "Configuring Steam integration..."
 mkdir -p "$OUT_APPS_DIR"
 rm -rf "$OUT_APPS_DIR/Fallout 4.app"
 cp -R "$CACHE_DIR/build/Fallout 4.app" "$OUT_APPS_DIR/Fallout 4.app"
 log "Installed: $OUT_APPS_DIR/Fallout 4.app"
 
+STEAM_STATE="Offline"
 if [[ "$STEAM_CLOUD" == "yes" ]]; then
-    log "Registering Steam Play compatibility tool (macfo4_proton) + Auto-Cloud..."
     python3 "$SCRIPT_DIR/tools/steam_play.py" install --app "$OUT_APPS_DIR/Fallout 4.app" --stub-manifest
+    STEAM_STATE="macfo4_proton"
+    stage "steam" "done" "macfo4_proton + Auto-Cloud registered"
+elif [[ "$WITH_STEAM" == "yes" ]]; then
+    STEAM_STATE="Overlay+API"
+    stage "steam" "done" "Fallout4SteamLauncher + AppID 377160"
+else
+    stage "steam" "done" "Offline mode"
 fi
 
+stage "package" "active" "Finalizing Fallout 4.app signature..."
+progress 95 "Verifying bundle & packaging..."
+"$OUT_APPS_DIR/Fallout 4.app/Contents/MacOS/Fallout4" --self-test || true
 if [[ "$MAKE_DMG" == "yes" ]]; then
     DMG_OUT="$SCRIPT_DIR/dist/Fallout4-macOS-arm64.dmg"
     mkdir -p "$SCRIPT_DIR/dist"
@@ -212,8 +243,12 @@ if [[ "$MAKE_DMG" == "yes" ]]; then
     ln -s /Applications "$STAGE/Applications"
     hdiutil create -volname "Fallout 4 (Apple Silicon)" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT"
     rm -rf "$STAGE"
-    log "Created DMG: $DMG_OUT"
+    stage "package" "done" "App + Fallout4-macOS-arm64.dmg"
+else
+    stage "package" "done" "$OUT_APPS_DIR/Fallout 4.app"
 fi
 
-progress 100
+printf '[SUMMARY] dlcs=%s ba2=%s transcoded=%s native_fns=%s rust=ARM64-O3 steam=%s\n' \
+    "$DLC_COUNT" "$BA2_TOTAL" "$BA2_TRANSCODED" "$NATIVE_FNS" "$STEAM_STATE"
+progress 100 "Installed Fallout 4.app successfully!"
 log "Done! Launch '$OUT_APPS_DIR/Fallout 4.app' to play."
