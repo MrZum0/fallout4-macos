@@ -56,19 +56,36 @@ SLUG_ALIASES = {
 
 # Steam 1.10.163 depot manifest metadata for users downloading from Steam via steamcmd / DepotDownloader
 STEAM_1_10_163_BASE_DEPOTS = [
-    {'key': 'base_content', 'appid': 377160, 'depot': 377161, 'manifest': '7497069378349273908'},
-    {'key': 'base_exe_1_10_163', 'appid': 377160, 'depot': 377162, 'manifest': '5819088023757897745'},
-    {'key': 'base_en', 'appid': 377160, 'depot': 377163, 'manifest': '5847529232406005096'},
-    {'key': 'base_common', 'appid': 377160, 'depot': 377164, 'manifest': '2178106366609958945'},
+    {'key': 'base_content_a', 'appid': 377160, 'depot': 377161, 'manifest': '7497069378349273908'},
+    {'key': 'base_exe_1_10_163', 'appid': 377160, 'depot': 377162, 'manifest': '5847529232406005096'},
+    {'key': 'base_content_b', 'appid': 377160, 'depot': 377163, 'manifest': '5819088023757897745'},
+    {'key': 'base_en', 'appid': 377160, 'depot': 377164, 'manifest': '2178106366609958945'},
 ]
 
+# Each DLC includes its core content depot plus its English voice/string depot (when separate)
 STEAM_1_10_163_DLC_DEPOTS = {
-    'DLCRobot.esm': {'appid': 377160, 'depot': 435870, 'manifest': '1691678129192680960'},
-    'DLCworkshop01.esm': {'appid': 377160, 'depot': 435880, 'manifest': '1255562923187931216'},
-    'DLCCoast.esm': {'appid': 377160, 'depot': 435881, 'manifest': '1207717296920736193'},
-    'DLCworkshop02.esm': {'appid': 377160, 'depot': 480630, 'manifest': '5527412439359349504'},
-    'DLCworkshop03.esm': {'appid': 377160, 'depot': 480631, 'manifest': '6599384245424196557'},
-    'DLCNukaWorld.esm': {'appid': 377160, 'depot': 490650, 'manifest': '4873048792354485093'},
+    'DLCRobot.esm': [
+        {'appid': 377160, 'depot': 435870, 'manifest': '1691678129192680960'},
+        {'appid': 377160, 'depot': 435871, 'manifest': '5106118861901111234'},
+    ],
+    'DLCworkshop01.esm': [
+        {'appid': 377160, 'depot': 435880, 'manifest': '1255562923187931216'},
+    ],
+    'DLCCoast.esm': [
+        {'appid': 377160, 'depot': 435881, 'manifest': '1207717296920736193'},
+        {'appid': 377160, 'depot': 435882, 'manifest': '8482181819175811242'},
+    ],
+    'DLCworkshop02.esm': [
+        {'appid': 377160, 'depot': 480630, 'manifest': '5527412439359349504'},
+    ],
+    'DLCworkshop03.esm': [
+        {'appid': 377160, 'depot': 480631, 'manifest': '6588493486198824788'},
+        {'appid': 377160, 'depot': 393885, 'manifest': '5000262035721758737'},
+    ],
+    'DLCNukaWorld.esm': [
+        {'appid': 377160, 'depot': 490650, 'manifest': '4873048792354485093'},
+        {'appid': 377160, 'depot': 393895, 'manifest': '7677765994120765493'},
+    ],
 }
 
 
@@ -101,10 +118,29 @@ def build_steamcmd_depot_args(spec: str | None) -> list[str]:
     for d in STEAM_1_10_163_BASE_DEPOTS:
         args.extend(['+download_depot', str(d['appid']), str(d['depot']), d['manifest']])
     selected = parse_dlc_selection(spec)
-    for fname, d in STEAM_1_10_163_DLC_DEPOTS.items():
+    for fname, depots in STEAM_1_10_163_DLC_DEPOTS.items():
         if selected is None or fname.lower() in selected:
-            args.extend(['+download_depot', str(d['appid']), str(d['depot']), d['manifest']])
+            for d in depots:
+                args.extend(['+download_depot', str(d['appid']), str(d['depot']), d['manifest']])
     return args
+
+
+def build_steamcmd_plan(spec: str | None) -> dict:
+    """Returns structured Base Game + optional DLC depot lists for resilient staged SteamCMD download."""
+    selected = parse_dlc_selection(spec)
+    dlc_name_map = {d['filename']: d['name'] for d in OFFICIAL_DLCS}
+    dlc_groups = []
+    for fname, depots in STEAM_1_10_163_DLC_DEPOTS.items():
+        if selected is None or fname.lower() in selected:
+            dlc_groups.append({
+                'filename': fname,
+                'name': dlc_name_map.get(fname, fname),
+                'depots': depots,
+            })
+    return {
+        'base': STEAM_1_10_163_BASE_DEPOTS,
+        'dlcs': dlc_groups,
+    }
 
 
 def inspect_ba2_version(path: Path) -> tuple[int, str] | None:
@@ -281,14 +317,19 @@ def main():
     ap.add_argument('--no-creation-club', action='store_true')
     ap.add_argument('--transcode-nextgen-dir', type=Path, default=None)
     ap.add_argument('--steamcmd-depots', default=None, help='Print SteamCMD +download_depot args for given DLC spec')
+    ap.add_argument('--steamcmd-plan', default=None, help='Print JSON SteamCMD Base + DLC depot download plan')
     args = ap.parse_args()
 
     if args.steamcmd_depots is not None:
         print(' '.join(build_steamcmd_depot_args(args.steamcmd_depots)))
         return
 
+    if args.steamcmd_plan is not None:
+        print(json.dumps(build_steamcmd_plan(args.steamcmd_plan), indent=2))
+        return
+
     if args.game_root is None:
-        ap.error('game_root is required unless --steamcmd-depots is specified')
+        ap.error('game_root is required unless --steamcmd-depots or --steamcmd-plan is specified')
 
     sel = parse_dlc_selection(args.dlcs)
     if args.write_docs:

@@ -46,15 +46,21 @@ test -f "$TMP_STEAM/steamapps/appmanifest_377160.acf"
 python3 "$REPO_ROOT/tools/steam_play.py" status --steam-root "$TMP_STEAM"
 python3 "$REPO_ROOT/tools/steam_play.py" uninstall --steam-root "$TMP_STEAM"
 
-# Verify Base-Game-Only SteamCMD depots (must NOT contain DLC depots 435870..490650)
+# Verify Base-Game-Only SteamCMD depots (exact 1.10.163 manifests, no DLC depots 435870..490650)
 BASE_DEPOTS="$(python3 "$REPO_ROOT/tools/dlc_manager.py" --steamcmd-depots none)"
-echo "$BASE_DEPOTS" | grep -q "377161"
+echo "$BASE_DEPOTS" | grep -q "377161 7497069378349273908"
+echo "$BASE_DEPOTS" | grep -q "377162 5847529232406005096"
+echo "$BASE_DEPOTS" | grep -q "377163 5819088023757897745"
+echo "$BASE_DEPOTS" | grep -q "377164 2178106366609958945"
 ! echo "$BASE_DEPOTS" | grep -q "435870"
 
-# Verify custom DLC subset SteamCMD depots (only Far Harbor 435881)
+# Verify custom DLC subset SteamCMD depots (Far Harbor content + English voice depot; Vault-Tec exact manifest)
 FH_DEPOTS="$(python3 "$REPO_ROOT/tools/dlc_manager.py" --steamcmd-depots far_harbor)"
-echo "$FH_DEPOTS" | grep -q "435881"
+echo "$FH_DEPOTS" | grep -q "435881 1207717296920736193"
+echo "$FH_DEPOTS" | grep -q "435882 8482181819175811242"
 ! echo "$FH_DEPOTS" | grep -q "490650"
+VT_DEPOTS="$(python3 "$REPO_ROOT/tools/dlc_manager.py" --steamcmd-depots vault_tec)"
+echo "$VT_DEPOTS" | grep -q "480631 6588493486198824788"
 
 # Verify MO2 profile import + FOMOD ModuleConfig.xml inspector
 mkdir -p "$TMP_STEAM/game/Data" "$TMP_STEAM/mo2" "$TMP_STEAM/docs" "$TMP_STEAM/fomod_mod/fomod"
@@ -129,7 +135,16 @@ with tempfile.TemporaryDirectory() as td:
     rc = p.wait(timeout=15)
     out = "\n".join(lines)
     assert rc == 0 and "@@PROMPT password" in out and "@@PROMPT steamguard" in out and "@@DL_PROGRESS 50" in out, out
-print("  PASS (download_progress.py PTY prompt & telemetry parser verified)")
+
+    # Also verify --fail-on-depot-error catches 'Depot download failed' even if child exits 0
+    ms_fail = os.path.join(td, "mock_fail.py")
+    open(ms_fail, "w").write("import sys\nprint('Downloading depot 377162 (5 files, 100 MB) ...')\nprint('Depot download failed : No license')\n")
+    p2 = subprocess.run(
+        [sys.executable, dl_script, "--mode", "steam", "--label", "DL", "--depots", "1", "--fail-on-depot-error", "--log", logp, "--", sys.executable, ms_fail],
+        capture_output=True, text=True, env=dict(os.environ, MACFO4_GUI="1"), timeout=15,
+    )
+    assert p2.returncode == 1 and "Downloading depot 377162" in p2.stdout, (p2.returncode, p2.stdout)
+print("  PASS (download_progress.py PTY prompt, depot start & error-detection verified)")
 PY
 
 echo "==> ALL 5 MACFO4 VERIFICATION STAGES PASSED!"

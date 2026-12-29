@@ -27,7 +27,9 @@ STEAM_UPDATE_RE = re.compile(
     r'Update state\s*\([^)]+\)\s*([^,]+),\s*progress:\s*([0-9]+(?:\.[0-9]+)?)\s*\((\d+)\s*/\s*(\d+)\)',
     re.IGNORECASE,
 )
+STEAM_DEPOT_START_RE = re.compile(r'Downloading depot\s+(\d+)\s*\(([^)]+)\)', re.IGNORECASE)
 STEAM_DEPOT_DONE_RE = re.compile(r'Depot download complete\s*:\s*"([^"]+)"', re.IGNORECASE)
+STEAM_DEPOT_FAIL_RE = re.compile(r'Depot download failed\s*:\s*(.+)', re.IGNORECASE)
 GOG_PROGRESS_RE = re.compile(
     r'Progress:\s*([0-9]+(?:\.[0-9]+)?)(?:\s+(\d+)\s*/\s*(\d+))?',
     re.IGNORECASE,
@@ -207,6 +209,7 @@ def main() -> int:
     p.add_argument('--label', required=True)
     p.add_argument('--log', required=True)
     p.add_argument('--depots', type=int, default=1)
+    p.add_argument('--fail-on-depot-error', action='store_true')
     p.add_argument('cmd', nargs=argparse.REMAINDER)
     args = p.parse_args()
 
@@ -250,23 +253,24 @@ def main() -> int:
     rc = 1
     buf = ''
     prompt_sent_marker = ''
+    depot_errors: list[str] = []
 
     def handle_prompt_check(text: str):
         nonlocal prompt_sent_marker
         low = text.lower()
-        if ('steam guard' in low or 'two-factor' in low or 'auth code' in low) and (':' in text or 'enter' in low):
+        if 'waiting for confirmation' in low or 'confirm the login' in low or 'steam mobile app' in low or 'steam guard mobile authenticator' in low:
+            if prompt_sent_marker != 'mobile':
+                prompt_sent_marker = 'mobile'
+                if ui.gui:
+                    print('@@PROMPT mobile Approve the login in your Steam Mobile App...', flush=True)
+                ui.update(-1, phase='Waiting for Steam Mobile App confirmation...', detail='')
+        elif ('steam guard' in low or 'two-factor' in low or 'auth code' in low) and (':' in text or 'enter' in low):
             if prompt_sent_marker != 'steamguard':
                 prompt_sent_marker = 'steamguard'
                 if ui.gui:
                     print('@@PROMPT steamguard SteamCMD is asking for your Steam Guard / 2FA code:', flush=True)
                 else:
                     ui.pause_for_prompt('Steam Guard / 2FA code: ')
-        elif 'waiting for confirmation' in low or 'confirm the login' in low or 'steam mobile app' in low:
-            if prompt_sent_marker != 'mobile':
-                prompt_sent_marker = 'mobile'
-                if ui.gui:
-                    print('@@PROMPT mobile Approve the login in your Steam Mobile App...', flush=True)
-                ui.update(-1, phase='Waiting for Steam Mobile App confirmation...', detail='')
         elif 'password:' in low and prompt_sent_marker != 'password':
             prompt_sent_marker = 'password'
             if ui.gui:
@@ -281,10 +285,25 @@ def main() -> int:
             return
         if args.mode == 'steam':
             handle_prompt_check(s)
+            m_start = STEAM_DEPOT_START_RE.search(s)
+            if m_start:
+                prompt_sent_marker = ''
+                ui.resume_after_prompt()
+                depot_id = m_start.group(1)
+                info = m_start.group(2).strip()
+                cur_idx = min(ui.total_depots, ui.depots_done + 1)
+                base_pct = (ui.depots_done * 100.0) / ui.total_depots
+                ui.update(base_pct, phase=f'Downloading depot {depot_id} ({cur_idx}/{ui.total_depots})', detail=info)
+                return
             if STEAM_DEPOT_DONE_RE.search(s):
+                prompt_sent_marker = ''
                 ui.depots_done = min(ui.total_depots, ui.depots_done + 1)
                 pct = (ui.depots_done * 100.0) / ui.total_depots
                 ui.update(pct, phase=f'Downloaded depot {ui.depots_done}/{ui.total_depots}', detail='')
+                return
+            m_fail = STEAM_DEPOT_FAIL_RE.search(s)
+            if m_fail:
+                depot_errors.append(m_fail.group(1).strip())
                 return
             m = STEAM_UPDATE_RE.search(s)
             if m:
@@ -299,13 +318,14 @@ def main() -> int:
                 ui.update(pct, phase=phase, detail=detail)
                 return
             low = s.lower()
-            if 'logged in ok' in low:
+            if 'logged in ok' in low or 'waiting for user info...ok' in low:
                 prompt_sent_marker = ''
                 ui.resume_after_prompt()
-                ui.update(-1, phase='Authenticated with Steam, starting depot download...', detail='')
+                ui.update(0.0, phase='Authenticated with Steam, starting depot download...', detail='')
             elif 'logging in user' in low:
                 ui.update(-1, phase='Logging in to Steam...', detail='')
             elif 'waiting for user info' in low:
+                prompt_sent_marker = ''
                 ui.update(-1, phase='Fetching Steam app metadata...', detail='')
         else:
             m = GOG_PROGRESS_RE.search(s)
@@ -407,6 +427,9 @@ def main() -> int:
             except (OSError, termios.error):
                 pass
         ui.restore_cursor()
+
+    if args.fail_on_depot_error and depot_errors and rc == 0:
+        rc = 1
 
     ui.finish(rc == 0)
     if rc != 0:

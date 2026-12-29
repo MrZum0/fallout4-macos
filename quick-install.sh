@@ -124,36 +124,174 @@ download_from_steam() {
     fi
     [[ -n "$steam_user" ]] || die "Steam username is required."
 
-    DEPOT_ARGS=()
-    local depot_count=0
+    local plan_json="$CACHE_DIR/steam_plan.json"
+    python3 "$SCRIPT_DIR/tools/dlc_manager.py" --steamcmd-plan "$DLC_SPEC" > "$plan_json"
+
+    # Helper: run one steamcmd batch with a list of +download_depot args
+    run_steam_batch() {
+        local label="$1"
+        local log_file="$2"
+        local depot_cnt="$3"
+        local strict_flag="$4"
+        shift 4
+        local extra_flags=()
+        [[ "$strict_flag" == "strict" ]] && extra_flags+=(--fail-on-depot-error)
+        python3 "$SCRIPT_DIR/tools/download_progress.py" \
+            --mode steam \
+            --label "$label" \
+            --depots "$depot_cnt" \
+            --log "$log_file" \
+            "${extra_flags[@]}" -- \
+            steamcmd +@sSteamCmdForcePlatformType windows \
+                +force_install_dir "$target" \
+                +login "$steam_user" \
+                "$@" \
+                +quit
+    }
+
+    # Helper: collect all downloaded depot directories from steamcmd logs + Caskroom/Steam paths into $target
+    assemble_steam_depots() {
+        python3 - "$target" "$CACHE_DIR" "$(command -v steamcmd)" <<'PY'
+import glob, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+target = Path(sys.argv[1])
+cache_dir = Path(sys.argv[2])
+steamcmd_bin = sys.argv[3]
+
+found_dirs: list[Path] = []
+seen: set[str] = set()
+
+def add_dir(p: Path):
+    try:
+        rp = str(p.resolve())
+    except OSError:
+        rp = str(p)
+    if p.is_dir() and rp not in seen:
+        seen.add(rp)
+        found_dirs.append(p)
+
+# 1) Parse exact paths emitted by steamcmd (`Depot download complete : "..."`, normalizing Windows backslashes)
+pat = re.compile(r'Depot download complete\s*:\s*"([^"]+)"', re.IGNORECASE)
+for lf in sorted(cache_dir.glob('steamcmd*.log')):
+    txt = lf.read_text(encoding='utf-8', errors='replace')
+    for m in pat.finditer(txt):
+        raw = m.group(1).replace('\\', '/')
+        add_dir(Path(raw))
+
+# 2) Also check standard SteamCMD content roots (including Homebrew Caskroom where +download_depot writes on macOS)
+roots = [
+    target / 'steamapps' / 'content' / 'app_377160',
+    Path.home() / 'Library' / 'Application Support' / 'Steam' / 'steamapps' / 'content' / 'app_377160',
+]
+try:
+    sc_real = Path(steamcmd_bin).resolve()
+    for anc in [sc_real.parent, sc_real.parent.parent]:
+        roots.append(anc / 'steamapps' / 'content' / 'app_377160')
+        roots.append(anc / 'MacOS' / 'steamapps' / 'content' / 'app_377160')
+except OSError:
+    pass
+for pattern in (
+    '/opt/homebrew/Caskroom/steamcmd/*/MacOS/steamapps/content/app_377160',
+    '/usr/local/Caskroom/steamcmd/*/MacOS/steamapps/content/app_377160',
+):
+    for g in glob.glob(pattern):
+        roots.append(Path(g))
+
+for r in roots:
+    if r.is_dir():
+        for sub in sorted(r.glob('depot_*')):
+            add_dir(sub)
+
+for ddir in found_dirs:
+    print(f'==> Assembling Steam depot: {ddir.name}', flush=True)
+    subprocess.run(['rsync', '-a', str(ddir) + '/', str(target) + '/'], check=True)
+PY
+    }
+
+    # 1) Download the 4 required Fallout 4 1.10.163 Base Game depots (with 1 automatic retry for missing depots on CDN hiccup)
+    BASE_ARGS=()
     while IFS= read -r tok; do
-        if [[ -n "$tok" ]]; then
-            DEPOT_ARGS+=("$tok")
-            [[ "$tok" == "+download_depot" ]] && depot_count=$((depot_count + 1))
-        fi
-    done < <(python3 "$SCRIPT_DIR/tools/dlc_manager.py" --steamcmd-depots "$DLC_SPEC" | tr ' ' '\n')
+        [[ -n "$tok" ]] && BASE_ARGS+=("$tok")
+    done < <(python3 -c '
+import json, sys
+p = json.load(open(sys.argv[1]))
+for d in p["base"]:
+    print("+download_depot")
+    print(d["appid"])
+    print(d["depot"])
+    print(d["manifest"])
+' "$plan_json")
 
-    log "Downloading Fallout 4 PC 1.10.163 (${depot_count} depots, DLC spec: ${DLC_SPEC}, lang: ${LANG_CODE}) via steamcmd..."
-    python3 "$SCRIPT_DIR/tools/download_progress.py" \
-        --mode steam \
-        --label "Downloading Fallout 4" \
-        --depots "$depot_count" \
-        --log "$CACHE_DIR/steamcmd.log" -- \
-        steamcmd +@sSteamCmdForcePlatformType windows \
-            +force_install_dir "$target" \
-            +login "$steam_user" \
-            "${DEPOT_ARGS[@]}" \
-            +quit || die "SteamCMD download failed. Check $CACHE_DIR/steamcmd.log"
-
-    # Assemble downloaded Steam depots into target root (steamcmd may write under target/ or ~/Library/Application Support/Steam/)
-    local droot
-    for droot in "$target/steamapps/content/app_377160" "$HOME/Library/Application Support/Steam/steamapps/content/app_377160"; do
-        if [[ -d "$droot" ]]; then
-            for ddir in "$droot"/depot_*; do
-                [[ -d "$ddir" ]] && rsync -a "$ddir/" "$target/"
-            done
+    log "Downloading Fallout 4 Base Game 1.10.163 (4 core depots, lang: ${LANG_CODE}) via steamcmd..."
+    if ! run_steam_batch "Downloading Fallout 4 Base Game" "$CACHE_DIR/steamcmd.log" 4 strict "${BASE_ARGS[@]}"; then
+        # Check which base depots did NOT complete and retry them once (reusing cached Steam credentials)
+        RETRY_ARGS=()
+        local retry_cnt=0
+        while IFS= read -r tok; do
+            if [[ -n "$tok" ]]; then
+                RETRY_ARGS+=("$tok")
+                [[ "$tok" == "+download_depot" ]] && retry_cnt=$((retry_cnt + 1))
+            fi
+        done < <(python3 - "$plan_json" "$CACHE_DIR/steamcmd.log" <<'PY'
+import json, re, sys
+from pathlib import Path
+plan = json.load(open(sys.argv[1]))
+log_txt = Path(sys.argv[2]).read_text(encoding='utf-8', errors='replace') if Path(sys.argv[2]).is_file() else ''
+done = set(re.findall(r'Depot download complete\s*:.*depot_(\d+)', log_txt, re.IGNORECASE))
+for d in plan['base']:
+    if str(d['depot']) not in done:
+        print('+download_depot')
+        print(d['appid'])
+        print(d['depot'])
+        print(d['manifest'])
+PY
+        )
+        if [[ "$retry_cnt" -gt 0 ]]; then
+            log "Retrying ${retry_cnt} incomplete base depot(s) via steamcmd (using cached credentials)..."
+            run_steam_batch "Retrying Fallout 4 Base Game" "$CACHE_DIR/steamcmd_retry.log" "$retry_cnt" strict "${RETRY_ARGS[@]}" \
+                || die "SteamCMD base game download failed. Check $CACHE_DIR/steamcmd.log"
         fi
-    done
+    fi
+
+    # 2) Download each selected optional DLC independently (skips DLCs not owned on this Steam account gracefully)
+    local dlc_count
+    dlc_count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["dlcs"]))' "$plan_json")"
+    if [[ "$dlc_count" -gt 0 ]]; then
+        log "Downloading up to ${dlc_count} selected optional DLC(s) (unowned DLCs will be skipped automatically)..."
+        local idx=0
+        while [[ "$idx" -lt "$dlc_count" ]]; do
+            local dlc_name dlc_slug
+            dlc_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dlcs"][int(sys.argv[2])]["name"])' "$plan_json" "$idx")"
+            dlc_slug="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dlcs"][int(sys.argv[2])]["filename"])' "$plan_json" "$idx")"
+            DLC_ARGS=()
+            local d_cnt=0
+            while IFS= read -r tok; do
+                if [[ -n "$tok" ]]; then
+                    DLC_ARGS+=("$tok")
+                    [[ "$tok" == "+download_depot" ]] && d_cnt=$((d_cnt + 1))
+                fi
+            done < <(python3 -c '
+import json, sys
+g = json.load(open(sys.argv[1]))["dlcs"][int(sys.argv[2])]
+for d in g["depots"]:
+    print("+download_depot")
+    print(d["appid"])
+    print(d["depot"])
+    print(d["manifest"])
+' "$plan_json" "$idx")
+            log "Fetching optional DLC: ${dlc_name}..."
+            if ! run_steam_batch "Downloading ${dlc_name}" "$CACHE_DIR/steamcmd_dlc_${dlc_slug}.log" "$d_cnt" strict "${DLC_ARGS[@]}"; then
+                log "Skipping optional DLC '${dlc_name}' (not owned on this Steam account or manifest unavailable)."
+            fi
+            idx=$((idx + 1))
+        done
+    fi
+
+    assemble_steam_depots
+    if [[ ! -f "$target/Fallout4.exe" && ! -f "$target/Data/Fallout4.esm" ]]; then
+        die "SteamCMD completed but Fallout4.exe / Data/Fallout4.esm were not found in $target. Check $CACHE_DIR/steamcmd.log"
+    fi
     GAME_PATH="$target"
 }
 
