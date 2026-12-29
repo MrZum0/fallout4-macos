@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds "MacFO4 Installer.app" (native Apple Silicon macOS 14+ SwiftUI Builder & Installer,
-# modeled after MrZum0/fnv-psp's dark-mode NavigationSplitView Builder UI)
+# Builds "MacFO4 Installer.app" (native Apple Silicon macOS AppKit Downloader,
+# Converter & Builder modeled directly after pedroh77/MacBeth's installer)
 # and optionally packages "MacFO4-Installer.dmg" + SHA-256 checksum.
 set -euo pipefail
 
@@ -20,6 +20,8 @@ if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
     exit 1
 fi
 
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+CLANG="$(xcrun --sdk macosx --find clang)"
 DEPLOY_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macfo4-installer-build.XXXXXX")"
@@ -30,20 +32,19 @@ python3 "$REPO_ROOT/tools/app_icon.py" \
     "$REPO_ROOT/macos/Assets/AppIcon-Installer.png" \
     "$TMP_DIR/AppIcon.icns"
 
-echo "==> Compiling SwiftUI MacFO4 Installer (arm64, macOS ${DEPLOY_TARGET}+)..."
-swiftc \
-    -O \
-    -swift-version 5 \
-    -target "arm64-apple-macosx${DEPLOY_TARGET}" \
-    -framework SwiftUI \
+echo "==> Compiling native AppKit MacFO4 Installer (arm64, macOS ${DEPLOY_TARGET}+)..."
+"$CLANG" \
+    -target "arm64-apple-macos${DEPLOY_TARGET}" \
+    -isysroot "$SDK" \
+    -fobjc-arc \
+    -O2 -Wall -Wextra -Wno-deprecated-declarations \
+    -I"$SCRIPT_DIR" \
+    "$SCRIPT_DIR/F4TaskRunner.m" \
+    "$SCRIPT_DIR/MacFO4Installer.m" \
+    -lutil \
     -framework AppKit \
     -framework Foundation \
     -framework UniformTypeIdentifiers \
-    "$SCRIPT_DIR/Sources/Models.swift" \
-    "$SCRIPT_DIR/Sources/Components.swift" \
-    "$SCRIPT_DIR/Sources/PipelineRunner.swift" \
-    "$SCRIPT_DIR/Sources/ContentView.swift" \
-    "$SCRIPT_DIR/Sources/AppMain.swift" \
     -o "$TMP_DIR/MacFO4Installer"
 
 echo "==> Assembling $APP_BUNDLE..."
@@ -68,8 +69,8 @@ for d in include runtime macos tools rust docs; do
     fi
 done
 
-COMMIT_FULL="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo 'dev')"
-COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo 'dev')"
+COMMIT_FULL="${MACFO4_COMMIT_SHA:-$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo 'dev')}"
+COMMIT_SHA="${COMMIT_FULL:0:7}"
 
 cat >"$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -93,7 +94,7 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.0</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
 	<string>${COMMIT_SHA}</string>
 	<key>MacFO4CommitSHA</key>

@@ -10,7 +10,7 @@ echo "==> [1/5] Rust acceleration core unit tests (cargo test)..."
 cargo test --manifest-path "$REPO_ROOT/rust/f4_rust_core/Cargo.toml"
 cargo build --release --manifest-path "$REPO_ROOT/rust/f4_rust_core/Cargo.toml"
 
-echo "==> [2/5] Compiling & running native runtime + EH/SEH + F4SE + Optional-DLC + Metal 3 D3D11 test..."
+echo "==> [2/5] Compiling & running native runtime + EH/SEH + F4SE + Pacer + XAudio2 + Bink2 + Metal 3 MRT/MetalFX test..."
 TMP_BIN="/tmp/macfo4_test_runtime"
 "$CLANG" -target arm64-apple-macos14.0 -isysroot "$SDK" -O2 -fobjc-arc \
     -Wall -Wextra -Wno-deprecated-declarations \
@@ -19,19 +19,21 @@ TMP_BIN="/tmp/macfo4_test_runtime"
     "$REPO_ROOT/runtime/src/f4_pe_loader.c" \
     "$REPO_ROOT/runtime/src/f4_eh_unwind.c" \
     "$REPO_ROOT/runtime/src/f4_f4se.c" \
+    "$REPO_ROOT/runtime/src/f4_frame_pacing.c" \
     "$REPO_ROOT/runtime/src/f4_win32_kernel.c" \
     "$REPO_ROOT/runtime/src/f4_win32_fs.c" \
     "$REPO_ROOT/runtime/src/f4_crt_shims.c" \
     "$REPO_ROOT/runtime/src/f4_steam.c" \
     "$REPO_ROOT/runtime/src/f4_xaudio2.c" \
-    "$REPO_ROOT/runtime/src/f4_bink2.c" \
     "$REPO_ROOT/runtime/src/f4_gfsdk_nvapi.c" \
+    "$REPO_ROOT/runtime/src/f4_bink2.m" \
     "$REPO_ROOT/runtime/src/f4_d3d11_metal.m" \
     "$REPO_ROOT/runtime/src/f4_input.m" \
     "$REPO_ROOT/rust/f4_rust_core/target/release/libf4_rust_core.a" \
     -lz -lpthread \
     -framework Foundation -framework Metal -framework QuartzCore \
     -framework GameController -framework AudioToolbox \
+    -framework AVFoundation -framework CoreMedia -framework CoreVideo \
     -o "$TMP_BIN"
 "$TMP_BIN"
 rm -f "$TMP_BIN"
@@ -91,9 +93,43 @@ file "$REPO_ROOT/build/verify_app/Fallout 4.app/Contents/MacOS/Fallout4" | grep 
 file "$REPO_ROOT/build/verify_app/Fallout 4.app/Contents/MacOS/Fallout4SteamLauncher" | grep -q "arm64"
 codesign --verify --deep --strict "$REPO_ROOT/build/verify_app/Fallout 4.app"
 
-echo "==> [5/5] Building MacFO4 Installer.app..."
+echo "==> [5/5] Building native AppKit MacFO4 Installer.app & testing PTY downloader..."
 bash "$REPO_ROOT/installer/build_installer.sh" "$REPO_ROOT/build/verify_installer"
 file "$REPO_ROOT/build/verify_installer/MacFO4 Installer.app/Contents/MacOS/MacFO4Installer" | grep -q "arm64"
 codesign --verify --deep --strict "$REPO_ROOT/build/verify_installer/MacFO4 Installer.app"
+
+python3 - "$REPO_ROOT/tools/download_progress.py" <<'PY'
+import os, subprocess, sys, tempfile
+dl_script = sys.argv[1]
+mock = (
+    "import sys\n"
+    "sys.stdout.write(\"Logging in user 'u' to Steam Public...\\npassword: \"); sys.stdout.flush()\n"
+    "sys.stdin.readline()\n"
+    "sys.stdout.write(\"Two-factor code: \"); sys.stdout.flush()\n"
+    "sys.stdin.readline()\n"
+    "sys.stdout.write(\"Logged in OK\\nUpdate state (0x61) downloading, progress: 50.00 (512 / 1024)\\nDepot download complete : \\\"/tmp/d\\\"\\n\"); sys.stdout.flush()\n"
+)
+with tempfile.TemporaryDirectory() as td:
+    ms = os.path.join(td, "mock.py")
+    logp = os.path.join(td, "dl.log")
+    open(ms, "w").write(mock)
+    p = subprocess.Popen(
+        [sys.executable, dl_script, "--mode", "steam", "--label", "Fallout 4", "--depots", "1", "--log", logp, "--", sys.executable, ms],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=dict(os.environ, MACFO4_GUI="1"), bufsize=1,
+    )
+    lines = []
+    for ln in p.stdout:
+        ln = ln.rstrip("\n")
+        lines.append(ln)
+        if ln.startswith("@@PROMPT password"):
+            p.stdin.write("pw\n"); p.stdin.flush()
+        elif ln.startswith("@@PROMPT steamguard"):
+            p.stdin.write("12345\n"); p.stdin.flush()
+    rc = p.wait(timeout=15)
+    out = "\n".join(lines)
+    assert rc == 0 and "@@PROMPT password" in out and "@@PROMPT steamguard" in out and "@@DL_PROGRESS 50" in out, out
+print("  PASS (download_progress.py PTY prompt & telemetry parser verified)")
+PY
 
 echo "==> ALL 5 MACFO4 VERIFICATION STAGES PASSED!"

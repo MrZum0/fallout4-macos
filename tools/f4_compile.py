@@ -50,7 +50,7 @@ def load_units(decomp_root: Path, only: str | None = None, every: int = 1, limit
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v4\0')
+    h.update(b'macfo4-arm64-v5\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -99,13 +99,17 @@ def _compile_source_to_obj(
         res = subprocess.run(cmd + ['-o', str(win_ll)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if res.returncode != 0 and not is_c:
             stderr_txt = res.stderr or ''
+            import re as _re
             need_anon = 'because its type does not have linkage' in stderr_txt
             need_global_spec = 'must occur at global scope' in stderr_txt
-            missing_tmpls = list(dict.fromkeys(
-                __import__('re').findall(r"no template named '([A-Za-z_][A-Za-z0-9_]*)'", stderr_txt)
+            need_deleted_dtor = 'cannot override a non-deleted function' in stderr_txt
+            rvalue_types = list(dict.fromkeys(
+                _re.findall(r"non-const lvalue reference to type '([^']+)' cannot bind to a temporary", stderr_txt)
             ))
-            if need_anon or missing_tmpls or need_global_spec:
-                import re as _re
+            missing_tmpls = list(dict.fromkeys(
+                _re.findall(r"no template named '([A-Za-z_][A-Za-z0-9_]*)'", stderr_txt)
+            ))
+            if need_anon or missing_tmpls or need_global_spec or need_deleted_dtor or rvalue_types:
                 orig_src = src_file.read_text(encoding='utf-8', errors='replace')
                 patched_src = orig_src
                 if need_anon:
@@ -128,16 +132,41 @@ def _compile_source_to_obj(
                     patched_src = '\n'.join(src_lines) + '\n'
                 if need_global_spec and 'namespace f4m_' in patched_src:
                     # Unwrap single-block f4m_<hex> namespace so MSVC nested explicit template
-                    # specializations occur at global scope (safe because symbols bind by address).
-                    m_ns = _re.search(r'(?m)^namespace\s+f4m_[0-9a-fA-F]+\s*\{', patched_src)
-                    if m_ns and patched_src.count('namespace f4m_') == 1:
-                        last_brace = patched_src.rfind('}')
-                        if last_brace > m_ns.end():
+                    # specializations occur at global scope (match real namespace headers, not `} // namespace f4m_` comments).
+                    ns_matches = list(_re.finditer(r'(?m)^[ \t]*namespace\s+f4m_[0-9a-fA-F]+\s*\{', patched_src))
+                    if len(ns_matches) == 1:
+                        m_ns = ns_matches[0]
+                        m_close = _re.search(r'(?m)^\}[ \t]*//[ \t]*namespace\s+f4m_[0-9a-fA-F]+', patched_src[m_ns.end():])
+                        close_idx = (m_ns.end() + m_close.start()) if m_close else patched_src.rfind('}')
+                        if close_idx > m_ns.end():
                             patched_src = (
                                 patched_src[:m_ns.start()]
-                                + patched_src[m_ns.end():last_brace]
-                                + patched_src[last_brace + 1:]
+                                + patched_src[m_ns.end():close_idx]
+                                + patched_src[close_idx + 1:]
                             )
+                if need_deleted_dtor:
+                    # Under MSVC 2012, defining placement `operator delete(void*, void*)` did not
+                    # delete an inherited virtual destructor; restore 1-arg `operator delete(void*)`.
+                    patched_src = _re.sub(
+                        r'(static\s+void\s+operator\s+delete\s*\(\s*void\s*\*\s*,\s*void\s*\*\s*\)\s*\{\s*\})',
+                        r'\1\n    static void operator delete(void*) {}',
+                        patched_src,
+                    )
+                if rvalue_types:
+                    # Under MSVC 2012 (`/Zc:referenceBinding-`), temporaries bind to non-const lvalue refs.
+                    # Add an inline `T&&` forwarding overload that delegates directly to the `T&` ABI method.
+                    for rtype in rvalue_types:
+                        esc_t = _re.escape(rtype)
+                        def _add_rval_overload(m):
+                            indent, ret_t, name, arg = m.group(1), m.group(2).strip(), m.group(3), m.group(4)
+                            base_ret = _re.sub(r'\b(static|inline|__forceinline|virtual)\b', '', ret_t).strip()
+                            call_prefix = '' if base_ret == 'void' else 'return '
+                            return f'{m.group(0)}\n{indent}inline {ret_t} {name}({rtype}&& {arg}) {{ {call_prefix}{name}({arg}); }}'
+                        patched_src = _re.sub(
+                            rf'(?m)^([ \t]*)([\w:<>\*& ]+?)\s+([A-Za-z_]\w*)\s*\(\s*{esc_t}\s*&\s*([A-Za-z_]\w*)\s*\)\s*;',
+                            _add_rval_overload,
+                            patched_src,
+                        )
                 if patched_src != orig_src:
                     patched_cpp = td_path / src_file.name
                     patched_cpp.write_text(patched_src, encoding='utf-8')

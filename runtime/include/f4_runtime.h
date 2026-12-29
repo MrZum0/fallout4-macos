@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "f4_rust_core.h"
+#include "f4_frame_pacing.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -95,6 +96,14 @@ int f4_metal_render_pipeline_smoke(
     uint8_t out_rgba[4],
     float out_compute[4]
 );
+int f4_metal_mrt_and_metalfx_smoke(
+    const uint8_t *vs_dxbc, size_t vs_len,
+    const uint8_t *mrt_ps_dxbc, size_t mrt_ps_len,
+    uint8_t out_albedo[4],
+    uint8_t out_normal[4],
+    uint8_t out_upscaled[4],
+    int *out_metalfx_used
+);
 
 /* Native subsystems */
 int f4_steam_init_runtime(const char *data_dir);
@@ -109,6 +118,11 @@ void f4_input_post_key(uint32_t vk, int down);
 void f4_input_post_mouse_delta(float dx, float dy);
 int f4_xaudio2_init(void);
 void f4_xaudio2_shutdown(void);
+int32_t f4_shim_XAudio2Create(void **pp_xaudio2, uint32_t flags, uint32_t processor);
+uint32_t f4_xaudio2_mix_frames(float *out_interleaved_lr, uint32_t frame_count);
+int f4_xaudio2_render_mix_test(float *out_peak_l, float *out_peak_r, uint32_t *out_frames_mixed);
+int f4_bink_get_info(void *h, uint32_t *w, uint32_t *h_out, uint32_t *frames,
+                     uint32_t *fps_num, uint32_t *fps_den, int *hw_decoded);
 
 #ifdef __cplusplus
 }

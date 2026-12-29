@@ -1,35 +1,24 @@
-# MacFO4 Technical Architecture (v0.3.0)
+# MacFO4 Technical Architecture (v0.4.0)
 
-## 1. Compiling `momusdigital/f4_decomp` Natively to Apple Silicon (`arm64`)
+## 1. MacBeth-Inspired Native AppKit Downloader, Converter & Installer
 
-`f4_decomp` matches 273,058 of 273,101 functions (99.98% of code bytes) of *Fallout 4* PC `1.10.163` in MSVC 2012 x64 C++. Porting natively to macOS `arm64` preserves two critical ABI invariants:
+Rebuilt from scratch in pure Objective-C AppKit (`installer/MacFO4Installer.m`, `installer/F4TaskRunner.{h,m}`, `tools/download_progress.py`, `quick-install.sh`) following [`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth)'s single-window native macOS ergonomics:
 
-1. **Data-model & C++ ABI parity with `Fallout4.exe` `.rdata`/`.data`**:
-   - Win64 is **LLP64** (`sizeof(long) == 4`, `sizeof(wchar_t) == 2`), whereas macOS ARM64 is **LP64** (`sizeof(long) == 8`, `sizeof(wchar_t) == 4`).
-   - Objects allocated by Creation Engine embed vtable pointers (`self->vfptr = DAT_142c489e8`) following the **Microsoft C++ ABI**.
-2. **x86 SIMD Intrinsics & MSVC-2012 Language Semantics**:
-   - All 206 SSE/SSE2/SSSE3/SSE4, DirectXMath (`XMFLOAT4A`, `XMVECTORI32`, `XMMatrix*`), and interlocked intrinsics lower directly to ARM64 NEON/LLVM vectors via `include/wincompat/`.
-   - Compiled with `-fdelayed-template-parsing`, exact MSVC-2012 SSO `std::string` / `std::vector` / `std::deque` / `std::function` / `_Func_base` layouts, and automated compatibility handling for MSVC anonymous-namespace `extern`s and split `f4staging` blocks — achieving **99.26% pass rate (537/541 sampled units, 5,209 ARM64 functions exported, zero IR retarget errors)**.
+- **Deterministic Single-Window Layout (`F4FlippedView`)**: Toolchain status card, 4-tab segmented source selector (`Local Files`, `Download from Steam`, `Download from GOG`, `BA2 & Mod Tools`), Base-Only / All / Custom DLC selection, Destination picker, 2-column Options box, progress bar, and `visibleFrame`-clamped collapsible Build Log.
+- **In-App POSIX PTY Task Runner (`F4TaskRunner` + `tools/download_progress.py`)**: Runs `steamcmd` and `gogdl` inside a real POSIX PTY (`openpty`) with `NSActivityIdleSystemSleepDisabled` sleep prevention and child process tree teardown (`pkill -TERM -P`). Detects password, Steam Guard / 2FA, and Steam Mobile App prompts via `@@PROMPT` markers and streams user input from an `NSSecureTextField` straight to the PTY without ever spawning Terminal or logging credentials.
+- **Structured Telemetry & Self-Updater**: Parses `@@STEP i/7`, `@@DL_PROGRESS pct msg`, `@@PROGRESS pct`, `@@DONE path`, and `@@ERROR msg`. Checks GitHub Releases (`installer-version.json` + `.sha256`), downloads updated DMGs with SHA-256 verification, mounts via `hdiutil attach -nobrowse`, verifies `codesign --verify --deep --strict`, atomically swaps the `.app` bundle, and supports headless `--self-update-test`.
 
-### Two-Stage Clang MSVC-ARM64 LLVM IR Retargeting (`tools/f4_compile.py` + `tools/f4_ir_retarget.py`)
+## 2. Compiling `momusdigital/f4_decomp` Natively to Apple Silicon (`arm64`)
 
-```
-f4_decomp C++ (.cpp) + include/wincompat/ (MSVC LLP64 + NEON vector SIMD unions)
-       │
-       ▼  clang++ --target=aarch64-pc-windows-msvc -fms-compatibility -fdelayed-template-parsing -std=c++20 -S -emit-llvm
-Windows ARM64 LLVM IR (.ll)   [Exact LLP64, wchar_t=2, MSVC vtables, native ARM64 NEON vectors]
-       │
-       ▼  tools/f4_ir_retarget.py
-Apple Silicon LLVM IR (.ll)   [arm64-apple-macos14.0 triple, COFF stripped, symbols bound to f4fn_<va> / f4dat_<va>]
-       │
-       ▼  clang -target arm64-apple-macos14.0 -O2 -c -x ir
-Native Apple Silicon Mach-O (.o) + f4_func_table.c (sorted VA -> native ARM64 fn + PE .rdata/.data binding table)
-```
+`f4_decomp` matches 273,058 of 273,101 functions (99.98% of code bytes) of *Fallout 4* PC `1.10.163` in MSVC 2012 x64 C++. Our two-stage LLVM IR retargeter (`tools/f4_compile.py` + `tools/f4_ir_retarget.py`) preserves Win64 LLP64 struct layouts, `wchar_t == 2`, Microsoft C++ vtables, and 206 SSE/DirectXMath/interlocked intrinsics lowered to ARM64 NEON vectors:
 
-- **PE `.reloc` + `.rdata`/`.data` Binding (`runtime/src/f4_pe_loader.c`, `tools/f4_link_table.py`)**: Maps the user's `Fallout4.exe` (1.10.163), verifies the 16 SHA-256 probes, rewrites `.reloc` (`IMAGE_REL_BASED_DIR64`) vtable pointers to compiled ARM64 functions, resolves the PE IAT to macOS/Rust shims, and synchronizes relocated `.rdata`/`.data`/IAT slots directly into compiled `f4dat_*`/`f4imp_*` host slots via `f4_pe_bind_data_symbols()`.
-- **Cross-ABI C++ EH & SEH Unwind Runtime (`runtime/src/f4_eh_unwind.c`)**: Implements thread-local SEH/EH frame stack (`f4_eh_try_invoke`), `_CxxThrowException` (`0xE06D7363`), `RaiseException`, `RtlUnwindEx`, `__CxxFrameHandler3`, `__C_specific_handler`, `SetUnhandledExceptionFilter`, and MSVC STL `_X*` throw helpers.
+- **Compiler Closure (`v0.4.0`)**:
+  - **541 / 541 sampled units (`--every 50`): 100.0% pass rate, 5,211 native ARM64 functions exported, 0 IR errors.**
+  - **1,061 / 1,082 sampled units (`--every 25`): 98.1% pass rate, 10,239 native ARM64 functions exported.**
+  - Handles MSVC 2012 quirks automatically: anonymous-namespace `extern`s, single-block `f4m_*` nested explicit template specializations, placement `operator delete(void*, void*)` virtual-destructor hiding, temporary-to-non-const-lvalue-reference binding (`/Zc:referenceBinding-`), and multi-block `f4staging` unit splitting (`ld -r`).
+- **PE `.reloc` + `.rdata`/`.data` Binding (`runtime/src/f4_pe_loader.c`, `tools/f4_link_table.py`)** and **Cross-ABI C++ EH & SEH Unwind (`runtime/src/f4_eh_unwind.c`)**: Rewrites `.reloc` vtables to ARM64 functions, resolves IAT shims, synchronizes PE `.rdata`/`.data` globals into `f4dat_*` slots, and handles `_CxxThrowException` (`0xE06D7363`) & SEH unwinding cleanly.
 
-## 2. Rust Performance Core (`rust/f4_rust_core` -> `libf4_rust_core.a`)
+## 3. Rust Performance Core (`rust/f4_rust_core` -> `libf4_rust_core.a`)
 
 Zero external crate downloads required (builds offline using Rust `std` + macOS system `libz`):
 
@@ -40,14 +29,15 @@ Zero external crate downloads required (builds offline using Rust `std` + macOS 
 | `ba2.rs` | Zero-copy `BTDX` BA2 **v1 + Next-Gen v7/v8** (`GNRL` + `DX10`) reader, zlib + pure-Rust LZ4 decompressor & v7/v8 → v1 transcoder | `OpenFO4/BA2Sharp` |
 | `vfs.rs` | Case-insensitive Windows → APFS virtual filesystem + mod overlay + BA2 mounting | `OpenFO4` & `MacBeth` |
 | `plugins.rs` | TES4 binary header parser, Base-Game-Only & optional-DLC filtered load order writer with automatic missing-master guard | `OpenFO4` & `MacBeth` |
-| `dxbc.rs` | 50+ opcode D3D11 DXBC SM4/SM5 → MSL 3.0 compiler (VS/PS/GS/HS/DS/CS, Deferred PBR MRT `SV_Target0..7` + `SV_Depth`, PCF shadow sampling, Compute UAVs, `[[user(locN)]]` varying linkage) + persistent hash disk cache | `OpenFO4/shader_translator` |
+| `dxbc.rs` | 50+ opcode D3D11 DXBC SM4/SM5 → MSL 3.0 compiler (VS/PS/GS/HS/DS/CS, Deferred PBR MRT `SV_Target0..7` + `SV_Depth`, PCF shadows, Compute UAVs, `[[user(locN)]]` varying linkage) + persistent hash disk cache | `OpenFO4/shader_translator` |
 | `dds.rs` | DDS/DX10 header parser & native Apple Silicon `DXGI_FORMAT` → `MTLPixelFormat` BC1–BC7 table | Metal 3 |
 | `audio.rs` | Bethesda `.fuz` / `.wav` / `.xwm` inspector & Z-up 3D spatial stereo mixer | `OpenFO4/audio` |
 | `savegame.rs` | Fallout 4 `FO4_SAVEGAME` (`.fos`) binary header parser for Steam Auto-Cloud verification | `MacBeth` |
 
-## 3. Metal 3 D3D11 Renderer, Native ARM64 F4SE, Optional DLCs & Steam Integration
+## 4. Metal 3 + MetalFX Renderer, AVFoundation Bink2, Havok Frame Pacer, XAudio2 & ARM64 F4SE
 
-- **Metal 3 D3D11 Immediate & Deferred Context Renderer (`runtime/src/f4_d3d11_metal.m`)**: Full COM-ABI `ID3D11Device`, `ID3D11DeviceContext`, `ID3D11CommandList`, `IDXGISwapChain`, `MTLBuffer` / `MTLTexture` (Apple Silicon Unified Memory `MTLStorageModeShared`), RTV/DSV/SRV/UAV views, `MTLRenderPipelineState` & `MTLComputePipelineState` caching, `Draw`/`DrawIndexed`/`DrawInstanced`/`Dispatch`, Deferred Context record/replay, and runtime **Apple MetalFX (`MTLFXSpatialScaler`)** detection. Verified live on Apple Silicon GPU rendering indexed triangles via a Deferred CommandList with exact RGBA pixel readback and Compute UAV execution.
-- **Native ARM64 F4SE 0.6.23 Host (`runtime/src/f4_f4se.c`, `runtime/include/f4_f4se.h`)**: Loads Apple Silicon `.dylib` plugins from `Data/F4SE/Plugins/`, executes `F4SEPlugin_Query` & `F4SEPlugin_Load`, dispatches lifecycle messages, runs queued tasks, hooks co-save serialization, and cleanly skips legacy Win64 `.dll` plugins.
-- **Modular Base-Game-Only & Optional DLC Policy (`tools/dlc_manager.py`, `tools/mod_manager.py`, `runtime/src/f4_steam.c`, `macos/F4ModManager.m`)**: Base Game Only (`0/6 DLCs`) or any custom DLC subset flows consistently from SteamCMD depot selection through `Plugins.txt`/`DLCList.txt`, missing-master mod filtering, MO2/FOMOD import, and `ISteamApps::BIsDlcInstalled`.
-- **Steamworks, Steam Overlay & Steam Play (`runtime/src/f4_steam.c`, `macos/F4SteamLauncher.c`, `tools/steam_play.py`)**: Supports `AppID 377160` + optional DLC AppIDs (`435870`–`540810`), Valve's `gameoverlayrenderer.dylib`, ARM64 `libsteam_api.dylib`, and `macfo4_proton` Auto-Cloud save symlinking.
+- **Metal 3 D3D11 Renderer + Live GPU MetalFX (`runtime/src/f4_d3d11_metal.m`)**: Full COM-ABI `ID3D11Device`, `ID3D11DeviceContext`, `ID3D11CommandList`, `IDXGISwapChain`, `MTLBuffer`/`MTLTexture` (Unified Memory `Shared` for color/buffers, `Private` for depth-stencil & MetalFX), PSO/CSO caching, Deferred Context record/replay, **2-target Deferred PBR MRT G-Buffer (`SV_Target0` Albedo + `SV_Target1` Normal + `D32_FLOAT` Depth)**, and runtime-bound **Apple `MTLFXSpatialScaler`** encoding in `Present` and smoke tests — verified live on Apple Silicon GPU.
+- **Unified Havok High-FPS Frame Pacer (`runtime/include/f4_frame_pacing.h`, `runtime/src/f4_frame_pacing.c`)**: Single-owner pacing planner (`METAL_VSYNC` vs `CPU_HYBRID` sleep+spin) preventing stacked limiters, with dynamic Creation Engine Havok `fMaxTime` scaling (`1/60s` for 60 Hz, `1/120s` for 120 Hz ProMotion) and safe `[1/240s, 1/20s]` delta clamping.
+- **Hardware AVFoundation Bink2 Video Bridge (`runtime/src/f4_bink2.m`)**: Implements all 12 `bink2w64.dll` imports, parses real Bink1 (`BIK*`) / Bink2 (`KB2*`) binary headers, decodes native `.mp4`/`.mov` sidecars or cached `ffmpeg` VideoToolbox transcodes via `AVAssetReader` (`kCVPixelFormatType_32BGRA`), and blits directly into D3D11 staging buffers.
+- **COM-ABI CoreAudio XAudio2 + X3DAudio (`runtime/src/f4_xaudio2.c`)**: Implements `XAudio2Create`, `IXAudio2`, `IXAudio2MasteringVoice`, `IXAudio2SourceVoice` (16-bit PCM & 32-bit float queued buffers, 3D stereo pan matrices), Rust `f4_audio_mix_3d_stereo`, and CoreAudio `AudioUnit` (`kAudioUnitSubType_DefaultOutput`) real-time render callback.
+- **Native ARM64 F4SE 0.6.23 Host (`runtime/src/f4_f4se.c`) & Modular DLC/Steam Play (`tools/dlc_manager.py`, `tools/mod_manager.py`, `tools/steam_play.py`)**: Native `.dylib` F4SE plugins, MO2/FOMOD import with missing-DLC-master guard, `0–6` optional DLC support, and `macfo4_proton` Steam Auto-Cloud integration.

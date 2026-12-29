@@ -1,36 +1,41 @@
 # MacFO4 — Native Apple Silicon macOS Port of Fallout 4 (Base Game & Optional DLCs)
 
-> **Native `arm64` Apple Silicon Port Toolchain, Rust Performance Core, Metal 3 D3D11 Renderer, ARM64 F4SE Host, Steam Play Integration & SwiftUI Builder**
+> **Native `arm64` Apple Silicon Port Toolchain, MacBeth-Inspired AppKit Downloader/Installer/Converter, Rust Performance Core, Metal 3 + MetalFX Renderer, AVFoundation Bink2 Video, Havok High-FPS Frame Pacer, CoreAudio XAudio2 & ARM64 F4SE Host**
 >
 > **Zero copyrighted Bethesda / ZeniMax / Microsoft game binaries, assets, or DLC files are included or distributed.** You must provide your own legally owned PC copy of *Fallout 4* (Steam AppID `377160` or GOG `1998527297` — **Base Game Only** or with any combination of optional DLCs).
 
 **MacFO4** brings **Fallout 4** — whether **Base Game Only (`Fallout4.esm`, zero DLCs required)** or with **any subset up to all 6 official DLCs** (*Automatron*, *Wasteland Workshop*, *Far Harbor*, *Contraptions Workshop*, *Vault-Tec Workshop*, *Nuka-World*, plus optional *High Resolution Texture Pack* & Next-Gen Creation Club plugins) — natively to **Apple Silicon Macs (M1–M6, macOS 14+)**, combining:
 
-- **[`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp)** (99.98% byte-matched C++ decompilation of *Fallout 4* PC `1.10.163`) compiled natively to `arm64-apple-macos14.0` Mach-O (**99.26% pass rate across 541 sampled units / 5,209 ARM64 functions exported, zero IR errors**), with **PE `.rdata`/`.data` symbol synchronization** and **cross-ABI MSVC C++ EH (`_CxxThrowException`) & SEH unwind runtime**.
-- **[`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth)** & **[`MrZum0/fnv-psp`](https://github.com/MrZum0/fnv-psp)** architecture for **macOS packaging, 5-tab dark-mode SwiftUI Builder (`MacFO4 Installer.app` / `.dmg`), Steamworks ARM64 bridge (`libsteam_api.dylib`), Steam Overlay launcher (`gameoverlayrenderer.dylib`), and Steam Play (`macfo4_proton`) + Auto-Cloud**.
+- **[`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth)** installer & macOS runtime architecture — rebuilt from scratch as a pure native AppKit **`MacFO4 Installer.app` / `.dmg`** featuring:
+  - Live **Build Toolchain Inspector** (`Apple CLT`, `Rust cargo`, `Homebrew/MacPorts`, `steamcmd`, `ffmpeg`) with 1-click install.
+  - **4 Source & Utility Tabs**: `Local Files` (drag-and-drop folder / `.app` / GOG `setup_*.exe`, async auto-scan, Base-Only / All / Custom DLC selector), **`Download from Steam`** (100% in-app POSIX PTY SteamCMD with secure `NSSecureTextField` Password & Steam Guard bar — zero Terminal popups, credentials never logged), **`Download from GOG`** (2-step browser OAuth + `on_login_success` paste), and **`BA2 & Mod Tools`** (drag-and-drop Next-Gen BA2 v7/v8 → v1 converter, MO2 profile import, FOMOD inspector).
+  - Live `@@STEP` / `@@DL_PROGRESS` / `@@PROMPT` / `@@DONE` telemetry, `visibleFrame`-clamped collapsible Build Log, GitHub `main` repo sync, and **SHA-256 verified DMG Self-Updater** (`Check for Updates…` + `--self-update-test`).
+  - **Unified Havok High-FPS Frame Pacer** (60 Hz & 120 Hz ProMotion dynamic `fMaxTime` + delta clamping), **Apple Silicon `AVFoundation` Bink2 video decoding**, and **Steamworks ARM64 bridge + Steam Overlay + `macfo4_proton` Steam Play Auto-Cloud**.
+- **[`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp)** (99.98% byte-matched C++ decompilation of *Fallout 4* PC `1.10.163`) compiled natively to `arm64-apple-macos14.0` Mach-O (**100.0% pass rate on 541/541 sampled units / 5,211 ARM64 functions; 98.1% across 1,082 sampled units / 10,239 ARM64 functions**), with **PE `.rdata`/`.data` symbol binding** and **cross-ABI MSVC C++ EH (`_CxxThrowException`) & SEH unwind runtime**.
 - **[`julianthomas04/OpenFO4`](https://github.com/julianthomas04/OpenFO4)** architecture for **Rust-accelerated engine subsystems (`libf4_rust_core`)**:
   - **Zero-Copy BA2 Archive Engine (v1 + Next-Gen v7/v8)** with parallel decompression & lossless v7/v8 → v1 compatibility.
   - **Bounded Concurrent LRU `SharedCache`** with `OnceLock` single-flight deduplication + **Sharded 16-Byte Slab Allocator**.
-  - **50+ Opcode Direct3D 11 DXBC SM4/SM5 → Metal Shading Language (MSL 3.0) Compiler** supporting Deferred PBR Multiple Render Targets (`SV_Target0..7` + `SV_Depth`), PCF shadow cascades, Compute UAVs, persistent 64-bit hash disk cache, and native BC1–BC7 texture mapping — backed by our **Metal 3 D3D11 Immediate & Deferred Context Renderer** with PSO caching and **Apple MetalFX** detection.
-  - **TES4 ESM/ESP/ESL Plugin & Optional-DLC Dependency Resolver** with automatic **missing-DLC-master guard**, plus **Native ARM64 F4SE 0.6.23 Plugin Host** (`Data/F4SE/Plugins/*.dylib`) and **MO2 / FOMOD Modlist Importer**.
+  - **50+ Opcode Direct3D 11 DXBC SM4/SM5 → Metal Shading Language (MSL 3.0) Compiler** driving our **Metal 3 D3D11 Immediate & Deferred Renderer**, **2-Target Deferred PBR MRT G-Buffer + Depth**, **Live GPU Apple `MTLFXSpatialScaler`**, and Compute UAVs — verified live on Apple Silicon GPU.
+  - **COM-ABI CoreAudio `IXAudio2` / `X3DAudio`** engine with real-time Rust 3D stereo spatial mixing, **TES4 Optional-DLC Dependency Resolver** (missing-master guard), and **Native ARM64 F4SE 0.6.23 Plugin Host** (`Data/F4SE/Plugins/*.dylib`).
 
 ---
 
 ## Quick Start
 
-### Option 1 — Graphical SwiftUI Builder (Recommended)
+### Option 1 — Native AppKit Downloader, Converter & Installer (Recommended)
 1. Download **`MacFO4-Installer.dmg`** from [GitHub Releases](../../releases/latest).
 2. Open the DMG and drag **`MacFO4 Installer.app`** to `/Applications`.
 3. Because the app is ad-hoc signed, clear quarantine on first launch:
    ```bash
    xattr -cr "/Applications/MacFO4 Installer.app"
    ```
-4. Launch **MacFO4 Installer** (5-tab dark-mode Pip-Boy SwiftUI builder modeled after [`MrZum0/fnv-psp`](https://github.com/MrZum0/fnv-psp)):
-   - **Steam & Sources**: Choose **Base Game Only (No DLCs)**, **All Owned / Detected DLCs**, or **Custom DLC Selection** with per-DLC checkboxes. SteamCMD only downloads the base game + your checked DLC depots. Drag-and-drop or Auto-Detect any local Fallout 4 folder.
-   - **Graphics & Rust Core**: Live Apple Silicon Unified Memory & shader cache gauges, Metal 3 Deferred PBR / DXMT backend, MetalFX spatial upscaling, Rust LRU cache & slab allocator, and `f4_decomp` build mode.
-   - **Steam, F4SE & Controls**: Live macOS display / Pip-Boy HUD preview (updates dynamically with your DLC mode), DualSense/Xbox/MFi `GameController` mapping, **MO2 profile import & FOMOD installer inspection**, ARM64 F4SE plugin info, Steam Overlay, and one-click `macfo4_proton` Steam Play + Auto-Cloud registration.
-   - **Build & Install**: Real-time 7-stage pipeline checklist, Build Summary stat badges, standalone Next-Gen BA2 v7/v8 → v1 converter, and monospaced live Build Log.
-   - **Roadmap**: Live parity audit from `v0.1.0` through `v0.3.0` to `v1.0.0`.
+4. Launch **MacFO4 Installer** (native AppKit downloader/installer/converter modeled after [`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth)):
+   - **Build Toolchain**: Verifies Apple Command Line Tools, Rust (`cargo`), Homebrew/MacPorts, `steamcmd`, and `ffmpeg` with 1-click install.
+   - **Local Files**: Drag-and-drop your Fallout 4 folder, existing `Fallout 4.app`, or GOG `setup_fallout_4*.exe`, or pick from auto-detected installs; choose **Base Game Only (No DLCs)**, **All Detected DLCs**, or **Custom DLC Selection**.
+   - **Download from Steam**: Enter your Steam username, select Base Only / All / Custom DLCs and language, and click **Install Fallout 4** — SteamCMD runs inside a hidden POSIX PTY and prompts for your password / Steam Guard / Mobile approval directly in the window's secure input bar.
+   - **Download from GOG**: Click **Sign in with GOG in Browser**, paste the `on_login_success` URL, and install Fallout 4 GOTY (`1.10.163`) via SHA-256 verified `gogdl`.
+   - **BA2 & Mod Tools**: Drag-and-drop any Next-Gen `.ba2` (v7/v8) or `Data/` folder for lossless v1 conversion, import Mod Organizer 2 profiles, or inspect FOMOD installers.
+   - **Auto-Updates**: Use **MacFO4 Installer → Check for Updates…** to download and verify the latest release DMG via SHA-256.
 
 ### Option 2 — Terminal Script
 ```bash
@@ -40,7 +45,7 @@
 # Custom subset of DLCs (e.g., Base Game + Automatron + Far Harbor only):
 ./quick-install.sh --dlcs automatron,far_harbor "/path/to/Fallout 4"
 
-# Download Base Game Only (1.10.163) via SteamCMD:
+# Download Base Game Only (1.10.163) via SteamCMD with live PTY progress bar:
 ./quick-install.sh --download-steam --base-only --steam-cloud
 
 # Download Base Game + All Owned DLCs via SteamCMD or GOG GOTY:
@@ -54,7 +59,7 @@ The standalone bundle is installed to **`~/Applications/Fallout 4.app`**.
 
 ## Base Game & Optional DLC Support (0 to 6 DLCs)
 
-**No DLCs are required.** MacFO4 works with `Fallout4.esm` alone, any subset of official DLCs, or the full GOTY edition. If you run without certain DLCs, our Rust TES4 plugin resolver automatically skips any mod whose `MAST` header requires an omitted DLC, and `f4_steam.c` syncs `ISteamApps::BIsDlcInstalled` to your chosen `DLCList.txt` policy.
+**No DLCs are required.** MacFO4 works with `Fallout4.esm` alone, any subset of official DLCs, or the full GOTY edition. When running without certain DLCs, our Rust TES4 plugin resolver automatically skips any mod whose `MAST` header requires an omitted DLC, and `f4_steam.c` syncs `ISteamApps::BIsDlcInstalled` to your chosen `DLCList.txt` policy.
 
 | Content | Plugin | Steam AppID | Requirement |
 |---|---|---|---|
@@ -70,29 +75,23 @@ The standalone bundle is installed to **`~/Applications/Fallout 4.app`**.
 
 ---
 
-## Native ARM64 F4SE & MO2 / FOMOD Mod Manager
-
-- **Native ARM64 F4SE 0.6.23 Host (`runtime/src/f4_f4se.c`)**: Scans `Data/F4SE/Plugins/*.dylib`, runs `F4SEPlugin_Query` & `F4SEPlugin_Load`, and provides `F4SEMessagingInterface`, `F4SESerializationInterface` (co-save hooks), `F4SETaskInterface`, `F4SETrampolineInterface`, and `F4SEPapyrusInterface`. Legacy Windows x64 `.dll` plugins are cleanly reported and skipped without crashing.
-- **MO2 & FOMOD Tool (`tools/mod_manager.py`)**: Import Mod Organizer 2 profiles (`modlist.txt`, `plugins.txt`, `loadorder.txt`) respecting your Base-Only or Custom-DLC selection, and inspect FOMOD `fomod/ModuleConfig.xml` installers.
-
----
-
 ## Building & Testing from Source
 
 Requirements: Apple Silicon Mac (macOS 14+), Xcode Command Line Tools (`clang`), Rust (`cargo`), Python 3.9+.
 
 ```bash
 # Run all 5 verification stages (Rust 8/8 tests, PE + .rdata + EH/SEH + ARM64 F4SE +
-# Optional-DLC + Live Metal 3 Deferred Draw & Compute tests, Steam Play + MO2 + FOMOD,
-# Fallout 4.app --self-test, and MacFO4 Installer.app build):
+# Havok Frame Pacer + COM XAudio2 + Bink2/AVFoundation + Live Metal 3 Deferred Draw,
+# 2-Target PBR MRT G-Buffer, Live GPU MetalFX Spatial Scaler & Compute, Steam Play +
+# MO2 + FOMOD + PTY Downloader, Fallout 4.app --self-test, and MacFO4 Installer.app build):
 bash tests/run_all_tests.sh
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full details on the 99.3% Clang MSVC-ARM64 LLVM IR retargeter, PE `.reloc`/`.rdata` binder, EH/SEH unwind runtime, Rust core, Metal 3 D3D11 renderer, and ARM64 F4SE host.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full details on the 100% sampled-sweep Clang MSVC-ARM64 LLVM IR retargeter, MacBeth-inspired AppKit installer & PTY downloader, PE `.reloc`/`.rdata` binder, EH/SEH unwind runtime, Rust core, Metal 3 + MetalFX renderer, AVFoundation Bink2 bridge, Havok Frame Pacer, COM CoreAudio XAudio2 engine, and ARM64 F4SE host.
 
 ---
 
 ## Legal & Licenses
 - Original MacFO4 port source code is licensed under the [MIT License](LICENSE).
-- Reference projects: [`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp) (CC0-1.0), [`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth) (GPL-3.0), [`julianthomas04/OpenFO4`](https://github.com/julianthomas04/OpenFO4) (Apache-2.0), [`MrZum0/fnv-psp`](https://github.com/MrZum0/fnv-psp).
+- Reference projects: [`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp) (CC0-1.0), [`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth) (GPL-3.0), [`julianthomas04/OpenFO4`](https://github.com/julianthomas04/OpenFO4) (Apache-2.0).
 - *Fallout*, *Fallout 4*, *Bethesda*, and *ZeniMax* are trademarks of ZeniMax Media Inc. / Microsoft. This project is unaffiliated with and not endorsed by Bethesda Softworks, ZeniMax Media, Valve, or Apple.

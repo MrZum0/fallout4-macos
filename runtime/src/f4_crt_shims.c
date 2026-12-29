@@ -254,6 +254,7 @@ extern void *f4_shim_BinkOpenDirectSound(uintptr_t);
 extern int f4_shim_BinkSetSoundSystem(void *, uintptr_t);
 extern int32_t f4_shim_X3DAudioInitialize(uint32_t, float, uint8_t *);
 extern void f4_shim_X3DAudioCalculate(const uint8_t *, const void *, const void *, uint32_t, void *);
+extern int32_t f4_shim_XAudio2Create(void **, uint32_t, uint32_t);
 extern int f4_shim_GFSDK_SSAO_CreateContext_D3D11(void *, void **, const void *, uint64_t);
 extern void f4_shim_RaiseException(uint32_t, uint32_t, uint32_t, const uintptr_t *);
 extern void f4_shim__CxxThrowException(void *, const void *);
@@ -307,7 +308,7 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(BinkOpen), SHIM(BinkClose), SHIM(BinkDoFrame), SHIM(BinkNextFrame), SHIM(BinkWait),
     SHIM(BinkCopyToBufferRect), SHIM(BinkPause), SHIM(BinkShouldSkip),
     SHIM(BinkSetSoundTrack), SHIM(BinkSetVolume), SHIM(BinkOpenDirectSound), SHIM(BinkSetSoundSystem),
-    SHIM(X3DAudioInitialize), SHIM(X3DAudioCalculate),
+    SHIM(X3DAudioInitialize), SHIM(X3DAudioCalculate), SHIM(XAudio2Create),
     SHIM(GFSDK_SSAO_CreateContext_D3D11),
     SHIM(RaiseException), SHIM(_CxxThrowException), SHIM(__CxxFrameHandler3), SHIM(__C_specific_handler),
     SHIM(RtlLookupFunctionEntry), SHIM(RtlVirtualUnwind), SHIM(RtlUnwindEx), SHIM(SetUnhandledExceptionFilter),

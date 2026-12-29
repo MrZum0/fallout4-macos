@@ -2,11 +2,34 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include "f4_runtime.h"
+#include "f4_frame_pacing.h"
 #include <dlfcn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Runtime-bound MetalFX Spatial Scaler protocols (zero hard-link failures, full GPU MetalFX on macOS 14+) */
+@protocol F4MTLFXSpatialScaler <NSObject>
+@property (nonatomic, retain) id<MTLTexture> colorTexture;
+@property (nonatomic, retain) id<MTLTexture> outputTexture;
+@property (nonatomic) NSUInteger inputContentWidth;
+@property (nonatomic) NSUInteger inputContentHeight;
+@property (nonatomic, readonly) MTLTextureUsage colorTextureUsage;
+@property (nonatomic, readonly) MTLTextureUsage outputTextureUsage;
+- (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+@end
+
+@interface F4MTLFXSpatialScalerDescStub : NSObject
+@property (nonatomic) NSUInteger inputWidth;
+@property (nonatomic) NSUInteger inputHeight;
+@property (nonatomic) NSUInteger outputWidth;
+@property (nonatomic) NSUInteger outputHeight;
+@property (nonatomic) MTLPixelFormat colorTextureFormat;
+@property (nonatomic) MTLPixelFormat outputTextureFormat;
+@property (nonatomic) NSInteger colorProcessingMode;
+- (id<F4MTLFXSpatialScaler>)newSpatialScalerWithDevice:(id<MTLDevice>)device;
+@end
 
 static F4RenderBackend g_active_backend = F4_BACKEND_METAL_NATIVE;
 static void *g_dxmt_lib = NULL;
@@ -398,6 +421,8 @@ typedef struct F4MetalSwapChainObj {
     F4ComObj base;
     F4MetalDeviceObj *dev;
     F4MetalTexture2DObj *backbuffer;
+    void *metalfx_scaler; /* retained id<F4MTLFXSpatialScaler> */
+    uint32_t mfx_in_w, mfx_in_h, mfx_out_w, mfx_out_h;
     uint32_t width, height;
     uint64_t frames_presented;
 } F4MetalSwapChainObj;
@@ -465,6 +490,12 @@ static void destroy_context(void *raw) {
 
 static void destroy_swapchain(void *raw) {
     F4MetalSwapChainObj *sc = (F4MetalSwapChainObj *)raw;
+    @autoreleasepool {
+        if (sc->metalfx_scaler) {
+            CFBridgingRelease(sc->metalfx_scaler);
+            sc->metalfx_scaler = NULL;
+        }
+    }
     if (sc->backbuffer) com_release(sc->backbuffer);
 }
 
@@ -705,9 +736,10 @@ static int32_t dev_create_tex2d(void *self, const F4D3D11Texture2DDesc *desc, co
                                                                                       width:desc->Width
                                                                                      height:desc->Height
                                                                                   mipmapped:(desc->MipLevels > 1)];
-        td.storageMode = MTLStorageModeShared;
+        int is_depth = (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 || (desc->BindFlags & 0x40u));
+        td.storageMode = is_depth ? MTLStorageModePrivate : MTLStorageModeShared;
         MTLTextureUsage usage = MTLTextureUsageShaderRead;
-        if (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 || (desc->BindFlags & 0x40u)) {
+        if (is_depth) {
             usage |= MTLTextureUsageRenderTarget;
         }
         if (desc->BindFlags & 0x20u) usage |= MTLTextureUsageRenderTarget;
@@ -715,7 +747,7 @@ static int32_t dev_create_tex2d(void *self, const F4D3D11Texture2DDesc *desc, co
         td.usage = usage;
         id<MTLTexture> mt = [mdev newTextureWithDescriptor:td];
         if (!mt) return (int32_t)0x8007000Eu;
-        if (init && init->pSysMem) {
+        if (!is_depth && init && init->pSysMem) {
             uint32_t pitch = init->SysMemPitch ? init->SysMemPitch : desc->Width * dxgi_bpp(desc->Format);
             [mt replaceRegion:MTLRegionMake2D(0, 0, desc->Width, desc->Height)
                   mipmapLevel:0
@@ -1509,16 +1541,44 @@ static void ctx_execute_cmdlist(void *self, void *cl_raw, int restore_state) {
     ctx->dev->deferred_replays++;
 }
 
+/* ---- MetalFX Spatial Scaler helper ---- */
+static id<F4MTLFXSpatialScaler> create_metalfx_spatial_scaler(
+    id<MTLDevice> dev,
+    NSUInteger in_w, NSUInteger in_h, MTLPixelFormat in_fmt,
+    NSUInteger out_w, NSUInteger out_h, MTLPixelFormat out_fmt
+) {
+    if (!f4_d3d11_metalfx_available()) return nil;
+    Class descCls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+    if (!descCls) return nil;
+    id descObj = [[descCls alloc] init];
+    F4MTLFXSpatialScalerDescStub *d = (F4MTLFXSpatialScalerDescStub *)descObj;
+    d.inputWidth = in_w;
+    d.inputHeight = in_h;
+    d.outputWidth = out_w;
+    d.outputHeight = out_h;
+    d.colorTextureFormat = in_fmt;
+    d.outputTextureFormat = out_fmt;
+    d.colorProcessingMode = 0; /* MTLFXSpatialScalerColorProcessingModePerceptual */
+    return [d newSpatialScalerWithDevice:dev];
+}
+
 /* ---- IDXGISwapChain::Present & GetBuffer ---- */
 static int32_t swapchain_present(void *self, uint32_t sync_interval, uint32_t flags) {
-    (void)sync_interval; (void)flags;
+    (void)flags;
     F4MetalSwapChainObj *sc = (F4MetalSwapChainObj *)self;
     if (!sc || !sc->dev) return 0;
+
+    F4FramePacer *pacer = f4_pacer_global();
+    const F4RuntimeConfig *cfg = f4_runtime_get_config();
+    int use_mfx = (cfg && cfg->metalfx_upscale) ? 1 : 0;
+
     @autoreleasepool {
         CAMetalLayer *layer = g_metal_layer;
         if (layer) {
+            layer.displaySyncEnabled = (sync_interval > 0 || pacer->plan.metal_display_sync) ? YES : NO;
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             if (drawable) {
+                id<MTLDevice> mdev = (__bridge id<MTLDevice>)sc->dev->mtl_device;
                 id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)sc->dev->mtl_queue;
                 id<MTLCommandBuffer> cb = [q commandBuffer];
                 if (sc->backbuffer && sc->backbuffer->mtl_texture) {
@@ -1529,6 +1589,31 @@ static int32_t swapchain_present(void *self, uint32_t sync_interval, uint32_t fl
                         id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
                         [bl copyFromTexture:srcTex toTexture:dstTex];
                         [bl endEncoding];
+                    } else if (use_mfx && f4_d3d11_metalfx_available()) {
+                        if (!sc->metalfx_scaler ||
+                            sc->mfx_in_w != srcTex.width || sc->mfx_in_h != srcTex.height ||
+                            sc->mfx_out_w != dstTex.width || sc->mfx_out_h != dstTex.height) {
+                            if (sc->metalfx_scaler) { CFBridgingRelease(sc->metalfx_scaler); sc->metalfx_scaler = NULL; }
+                            id<F4MTLFXSpatialScaler> scaler = create_metalfx_spatial_scaler(
+                                mdev, srcTex.width, srcTex.height, srcTex.pixelFormat,
+                                dstTex.width, dstTex.height, dstTex.pixelFormat
+                            );
+                            if (scaler) {
+                                sc->metalfx_scaler = (__bridge_retained void *)scaler;
+                                sc->mfx_in_w = (uint32_t)srcTex.width;
+                                sc->mfx_in_h = (uint32_t)srcTex.height;
+                                sc->mfx_out_w = (uint32_t)dstTex.width;
+                                sc->mfx_out_h = (uint32_t)dstTex.height;
+                            }
+                        }
+                        if (sc->metalfx_scaler) {
+                            id<F4MTLFXSpatialScaler> scaler = (__bridge id<F4MTLFXSpatialScaler>)sc->metalfx_scaler;
+                            scaler.colorTexture = srcTex;
+                            scaler.outputTexture = dstTex;
+                            scaler.inputContentWidth = srcTex.width;
+                            scaler.inputContentHeight = srcTex.height;
+                            [scaler encodeToCommandBuffer:cb];
+                        }
                     } else {
                         MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
                         rpd.colorAttachments[0].texture = dstTex;
@@ -1551,6 +1636,7 @@ static int32_t swapchain_present(void *self, uint32_t sync_interval, uint32_t fl
                 [cb commit];
             }
         }
+        f4_pacer_wait_present(pacer);
         sc->frames_presented++;
     }
     return 0;
@@ -1899,6 +1985,155 @@ int f4_metal_render_pipeline_smoke(
         com_release(ps);
         com_release(vs);
         com_release(sc);
+        com_release(ctx);
+        com_release(dev);
+        return 0;
+    }
+}
+
+/* Live end-to-end 2-target Deferred PBR MRT G-Buffer + Depth + MetalFX Spatial Scaler (16x16 -> 32x32) GPU test */
+int f4_metal_mrt_and_metalfx_smoke(
+    const uint8_t *vs_dxbc, size_t vs_len,
+    const uint8_t *mrt_ps_dxbc, size_t mrt_ps_len,
+    uint8_t out_albedo[4],
+    uint8_t out_normal[4],
+    uint8_t out_upscaled[4],
+    int *out_metalfx_used
+) {
+    if (out_metalfx_used) *out_metalfx_used = 0;
+    @autoreleasepool {
+        void *dev = NULL, *ctx = NULL;
+        int fl = 0;
+        if (f4_shim_D3D11CreateDevice(NULL, 1, NULL, 0, NULL, 0, 7, &dev, &fl, &ctx) != 0) return -1;
+        void **dvt = *(void ***)dev;
+        void **cvt = *(void ***)ctx;
+
+        typedef int32_t (*CreateBufFn)(void *, const F4D3D11BufferDesc *, const F4D3D11SubresourceData *, void **);
+        typedef int32_t (*CreateTexFn)(void *, const F4D3D11Texture2DDesc *, const F4D3D11SubresourceData *, void **);
+        typedef int32_t (*CreateViewFn)(void *, void *, const void *, void **);
+        typedef int32_t (*CreateIlFn)(void *, const F4D3D11InputElementDesc *, uint32_t, const void *, size_t, void **);
+        typedef int32_t (*CreateShFn)(void *, const void *, size_t, void *, void **);
+        typedef int32_t (*CreateDssFn)(void *, const F4D3D11DepthStencilDesc *, void **);
+
+        void *vs = NULL, *ps = NULL;
+        if (((CreateShFn)dvt[12])(dev, vs_dxbc, vs_len, NULL, &vs) != 0) return -2;
+        if (((CreateShFn)dvt[15])(dev, mrt_ps_dxbc, mrt_ps_len, NULL, &ps) != 0) return -3;
+
+        /* 2 G-Buffer color targets (Albedo + Normal, 16x16 RGBA8) + D32_FLOAT Depth target */
+        F4D3D11Texture2DDesc ctd = { 16, 16, 1, 1, 28 /* RGBA8 */, 1, 0, 0, 0x20u | 0x08u, 0, 0 };
+        F4D3D11Texture2DDesc dtd = { 16, 16, 1, 1, 40 /* D32_FLOAT */, 1, 0, 0, 0x40u, 0, 0 };
+        void *alb_tex = NULL, *nrm_tex = NULL, *dep_tex = NULL;
+        void *alb_rtv = NULL, *nrm_rtv = NULL, *dsv = NULL, *dss = NULL;
+        if (((CreateTexFn)dvt[5])(dev, &ctd, NULL, &alb_tex) != 0) return -4;
+        if (((CreateTexFn)dvt[5])(dev, &ctd, NULL, &nrm_tex) != 0) return -5;
+        if (((CreateTexFn)dvt[5])(dev, &dtd, NULL, &dep_tex) != 0) return -6;
+        if (((CreateViewFn)dvt[9])(dev, alb_tex, NULL, &alb_rtv) != 0) return -7;
+        if (((CreateViewFn)dvt[9])(dev, nrm_tex, NULL, &nrm_rtv) != 0) return -8;
+        if (((CreateViewFn)dvt[10])(dev, dep_tex, NULL, &dsv) != 0) return -9;
+        F4D3D11DepthStencilDesc dsd = { 1, 1, 2, 0, 0xff, 0xff };
+        if (((CreateDssFn)dvt[21])(dev, &dsd, &dss) != 0) return -10;
+
+        float verts[3 * 8] = {
+            -1.0f, -1.0f, 0.5f, 1.0f,   0.80f, 0.40f, 0.20f, 1.0f,
+             3.0f, -1.0f, 0.5f, 1.0f,   0.80f, 0.40f, 0.20f, 1.0f,
+            -1.0f,  3.0f, 0.5f, 1.0f,   0.80f, 0.40f, 0.20f, 1.0f,
+        };
+        F4D3D11BufferDesc vbd = { sizeof(verts), 0, 1, 0, 0, 32 };
+        F4D3D11SubresourceData vbi = { verts, sizeof(verts), 0 };
+        void *vb = NULL, *il = NULL;
+        if (((CreateBufFn)dvt[3])(dev, &vbd, &vbi, &vb) != 0) return -11;
+        F4D3D11InputElementDesc elems[2] = {
+            { "POSITION", 0, 2, 0, 0, 0, 0 },
+            { "COLOR",    0, 2, 0, 16, 0, 0 },
+        };
+        if (((CreateIlFn)dvt[11])(dev, elems, 2, vs_dxbc, vs_len, &il) != 0) return -12;
+
+        float clr0[4] = {0, 0, 0, 1};
+        ((void (*)(void *, void *, const float *))cvt[50])(ctx, alb_rtv, clr0);
+        ((void (*)(void *, void *, const float *))cvt[50])(ctx, nrm_rtv, clr0);
+        ((void (*)(void *, void *, uint32_t, float, uint8_t))cvt[53])(ctx, dsv, 1, 1.0f, 0);
+
+        void *rtvs[2] = { alb_rtv, nrm_rtv };
+        ((void (*)(void *, uint32_t, void *const *, void *))cvt[33])(ctx, 2, rtvs, dsv);
+        ((void (*)(void *, void *, uint32_t))cvt[36])(ctx, dss, 0);
+        F4D3D11Viewport vp = { 0, 0, 16, 16, 0, 1 };
+        ((void (*)(void *, uint32_t, const F4D3D11Viewport *))cvt[44])(ctx, 1, &vp);
+        ((void (*)(void *, void *))cvt[17])(ctx, il);
+        uint32_t stride = 32, off = 0;
+        ((void (*)(void *, uint32_t, uint32_t, void *const *, const uint32_t *, const uint32_t *))cvt[18])(ctx, 0, 1, &vb, &stride, &off);
+        ((void (*)(void *, uint32_t))cvt[24])(ctx, 4);
+        ((void (*)(void *, void *, void *const *, uint32_t))cvt[11])(ctx, vs, NULL, 0);
+        ((void (*)(void *, void *, void *const *, uint32_t))cvt[9])(ctx, ps, NULL, 0);
+        ((void (*)(void *, uint32_t, uint32_t))cvt[13])(ctx, 3, 0);
+
+        id<MTLTexture> mtAlb = (__bridge id<MTLTexture>)((F4MetalTexture2DObj *)alb_tex)->mtl_texture;
+        id<MTLTexture> mtNrm = (__bridge id<MTLTexture>)((F4MetalTexture2DObj *)nrm_tex)->mtl_texture;
+        uint8_t pxA[4] = {0}, pxN[4] = {0}, pxU[4] = {0};
+        [mtAlb getBytes:pxA bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(8, 8, 1, 1) mipmapLevel:0];
+        [mtNrm getBytes:pxN bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(8, 8, 1, 1) mipmapLevel:0];
+        if (out_albedo) memcpy(out_albedo, pxA, 4);
+        if (out_normal) memcpy(out_normal, pxN, 4);
+
+        /* Live GPU MetalFX Spatial Upscale (16x16 G-Buffer Albedo -> 32x32 upscaled output) */
+        F4MetalDeviceObj *devObj = (F4MetalDeviceObj *)dev;
+        id<MTLDevice> mdev = (__bridge id<MTLDevice>)devObj->mtl_device;
+        id<MTLCommandQueue> mq = (__bridge id<MTLCommandQueue>)devObj->mtl_queue;
+        id<F4MTLFXSpatialScaler> scaler = create_metalfx_spatial_scaler(
+            mdev, 16, 16, MTLPixelFormatRGBA8Unorm, 32, 32, MTLPixelFormatRGBA8Unorm
+        );
+        if (scaler) {
+            MTLTextureDescriptor *inDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+            inDesc.storageMode = MTLStorageModePrivate;
+            inDesc.usage = [scaler colorTextureUsage] | MTLTextureUsageShaderRead;
+            id<MTLTexture> mfxIn = [mdev newTextureWithDescriptor:inDesc];
+
+            MTLTextureDescriptor *outDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:32 height:32 mipmapped:NO];
+            outDesc.storageMode = MTLStorageModePrivate;
+            outDesc.usage = [scaler outputTextureUsage] | MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite;
+            id<MTLTexture> mfxOut = [mdev newTextureWithDescriptor:outDesc];
+
+            MTLTextureDescriptor *readDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:32 height:32 mipmapped:NO];
+            readDesc.storageMode = MTLStorageModeShared;
+            readDesc.usage = MTLTextureUsageShaderRead;
+            id<MTLTexture> mfxRead = [mdev newTextureWithDescriptor:readDesc];
+
+            if (mfxIn && mfxOut && mfxRead) {
+                id<MTLCommandBuffer> cb = [mq commandBuffer];
+                id<MTLBlitCommandEncoder> bl1 = [cb blitCommandEncoder];
+                [bl1 copyFromTexture:mtAlb toTexture:mfxIn];
+                [bl1 endEncoding];
+
+                scaler.colorTexture = mfxIn;
+                scaler.outputTexture = mfxOut;
+                scaler.inputContentWidth = 16;
+                scaler.inputContentHeight = 16;
+                [scaler encodeToCommandBuffer:cb];
+
+                id<MTLBlitCommandEncoder> bl2 = [cb blitCommandEncoder];
+                [bl2 copyFromTexture:mfxOut toTexture:mfxRead];
+                [bl2 endEncoding];
+
+                [cb commit];
+                [cb waitUntilCompleted];
+                if (cb.status == MTLCommandBufferStatusCompleted) {
+                    [mfxRead getBytes:pxU bytesPerRow:32 * 4 fromRegion:MTLRegionMake2D(16, 16, 1, 1) mipmapLevel:0];
+                    if (out_upscaled) memcpy(out_upscaled, pxU, 4);
+                    if (out_metalfx_used) *out_metalfx_used = 1;
+                }
+            }
+        }
+
+        com_release(il);
+        com_release(vb);
+        com_release(dss);
+        com_release(dsv);
+        com_release(nrm_rtv);
+        com_release(alb_rtv);
+        com_release(dep_tex);
+        com_release(nrm_tex);
+        com_release(alb_tex);
+        com_release(ps);
+        com_release(vs);
         com_release(ctx);
         com_release(dev);
         return 0;

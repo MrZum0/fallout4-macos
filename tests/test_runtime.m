@@ -1,9 +1,13 @@
 /* Comprehensive native Apple Silicon runtime, PE loader + data binding, EH/SEH unwind,
  * Base-Game-Only / Optional-DLC filtering, ARM64 F4SE Plugin Host, and LIVE Metal 3
  * D3D11 Deferred CommandList + Indexed Draw + Compute Dispatch test suite for MacFO4. */
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "f4_runtime.h"
+#include "f4_frame_pacing.h"
 #include "f4_f4se.h"
 #include <assert.h>
 #include <math.h>
@@ -27,6 +31,11 @@ extern int32_t f4_shim_D3D11CreateDeviceAndSwapChain(void *, int, void *, uint32
 extern void f4_shim_X3DAudioCalculate(const uint8_t *, const void *, const void *, uint32_t, void *);
 extern void *f4_shim_SteamApps(void);
 extern void f4_shim__CxxThrowException(void *, const void *);
+extern void *f4_shim_BinkOpen(const char *, uint32_t);
+extern void f4_shim_BinkClose(void *);
+extern int f4_shim_BinkDoFrame(void *);
+extern void f4_shim_BinkNextFrame(void *);
+extern int f4_shim_BinkCopyToBufferRect(void *, void *, int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 
 static int g_dummy_native_fn_called = 0;
 static void dummy_native_fn(void) { g_dummy_native_fn_called++; }
@@ -393,29 +402,229 @@ static size_t build_dxbc_compute_cs(uint8_t *out) {
     return total;
 }
 
+static size_t build_dxbc_mrt_ps(uint8_t *out) {
+    /* PS SM5.0 Deferred PBR G-Buffer MRT:
+     *   o0 (SV_Target0 Albedo) = v1
+     *   o1 (SV_Target1 Normal) = float4(0.5, 0.5, 1.0, 1.0) */
+    uint8_t isgn[80] = {0};
+    wr32(isgn, 2); wr32(isgn + 4, 8);
+    uint32_t s0 = 8 + 48, s1 = s0 + 12;
+    wr32(isgn + 8, s0); wr32(isgn + 16, 1); wr32(isgn + 20, 3); wr32(isgn + 24, 0); isgn[28] = 0x0f; isgn[29] = 0x0f;
+    wr32(isgn + 32, s1); wr32(isgn + 44, 3); wr32(isgn + 48, 1); isgn[52] = 0x0f; isgn[53] = 0x0f;
+    memcpy(isgn + s0, "SV_Position\0", 12);
+    memcpy(isgn + s1, "COLOR\0\0\0\0\0\0\0", 12);
+
+    uint8_t osgn[68] = {0};
+    wr32(osgn, 2); wr32(osgn + 4, 8);
+    uint32_t os0 = 8 + 48;
+    wr32(osgn + 8, os0);  wr32(osgn + 12, 0); wr32(osgn + 20, 3); wr32(osgn + 24, 0); osgn[28] = 0x0f; osgn[29] = 0x0f;
+    wr32(osgn + 32, os0); wr32(osgn + 36, 1); wr32(osgn + 44, 3); wr32(osgn + 48, 1); osgn[52] = 0x0f; osgn[53] = 0x0f;
+    memcpy(osgn + os0, "SV_Target\0\0\0", 12);
+
+    uint32_t shex_w[18];
+    shex_w[0] = (0u << 16) | (5u << 4);
+    shex_w[1] = 18;
+    shex_w[2] = (2u << 24) | 104u; shex_w[3] = 2;
+    /* mov o0, v1 */
+    shex_w[4] = (5u << 24) | 54u;
+    shex_w[5] = 2u | (0xfu << 4) | (2u << 12) | (1u << 20); shex_w[6] = 0;
+    shex_w[7] = 2u | (1u << 2) | (0xe4u << 4) | (1u << 12) | (1u << 20); shex_w[8] = 1;
+    /* mov o1, float4(0.5, 0.5, 1.0, 1.0) */
+    shex_w[9] = (8u << 24) | 54u;
+    shex_w[10] = 2u | (0xfu << 4) | (2u << 12) | (1u << 20); shex_w[11] = 1;
+    shex_w[12] = 2u | (4u << 12);
+    float nrm[4] = { 0.5f, 0.5f, 1.0f, 1.0f };
+    memcpy(&shex_w[13], nrm, 16);
+    shex_w[17] = (1u << 24) | 62u;
+
+    uint32_t off0 = 44, off1 = off0 + 8 + sizeof(isgn), off2 = off1 + 8 + sizeof(osgn);
+    uint32_t total = off2 + 8 + sizeof(shex_w);
+    memset(out, 0, total);
+    memcpy(out, "DXBC", 4); wr32(out + 20, 1); wr32(out + 24, total); wr32(out + 28, 3);
+    wr32(out + 32, off0); wr32(out + 36, off1); wr32(out + 40, off2);
+    memcpy(out + off0, "ISGN", 4); wr32(out + off0 + 4, sizeof(isgn)); memcpy(out + off0 + 8, isgn, sizeof(isgn));
+    memcpy(out + off1, "OSGN", 4); wr32(out + off1 + 4, sizeof(osgn)); memcpy(out + off1 + 8, osgn, sizeof(osgn));
+    memcpy(out + off2, "SHEX", 4); wr32(out + off2 + 4, sizeof(shex_w)); memcpy(out + off2 + 8, shex_w, sizeof(shex_w));
+    return total;
+}
+
+static void test_havok_frame_pacer(void) {
+    printf("[test] Unified Havok High-FPS Frame Pacer (60 Hz & 120 Hz ProMotion)...\n");
+    F4PacingConfig c60 = { F4_PACING_HAVOK_60, 60, 60, 1, 1 };
+    F4PacingPlan p60 = f4_pacing_compute_plan(&c60);
+    assert(p60.owner == F4_PACE_OWNER_METAL_VSYNC);
+    assert(p60.target_fps == 60);
+    assert(fabsf(p60.havok_max_time - (1.0f / 60.0f)) < 0.0001f);
+
+    F4PacingConfig c120 = { F4_PACING_PROMOTION_120, 120, 120, 1, 1 };
+    F4PacingPlan p120 = f4_pacing_compute_plan(&c120);
+    assert(p120.owner == F4_PACE_OWNER_METAL_VSYNC);
+    assert(p120.target_fps == 120);
+    assert(fabsf(p120.havok_max_time - (1.0f / 120.0f)) < 0.0001f);
+
+    F4PacingConfig c90 = { F4_PACING_PROMOTION_120, 90, 120, 1, 1 };
+    F4PacingPlan p90 = f4_pacing_compute_plan(&c90);
+    assert(p90.owner == F4_PACE_OWNER_CPU_HYBRID);
+    assert(p90.target_fps == 90);
+
+    assert(fabsf(f4_pacing_clamp_havok_dt(0.0001f, &p120) - p120.min_dt_sec) < 1e-6f);
+    assert(fabsf(f4_pacing_clamp_havok_dt(0.5000f, &p120) - p120.max_dt_sec) < 1e-6f);
+    assert(fabsf(f4_pacing_clamp_havok_dt(0.0083f, &p120) - 0.0083f) < 1e-6f);
+
+    F4FramePacer pacer;
+    F4PacingConfig cfast = { F4_PACING_UNLIMITED, 0, 120, 0, 1 };
+    f4_pacer_init(&pacer, &cfast);
+    f4_pacer_begin_frame(&pacer);
+    float dt = f4_pacer_wait_present(&pacer);
+    assert(dt >= pacer.plan.min_dt_sec && dt <= pacer.plan.max_dt_sec);
+    assert(pacer.frame_index == 1);
+    printf("  PASS (60Hz fMaxTime=%.4f, 120Hz ProMotion fMaxTime=%.4f, single-owner & delta clamp)\n",
+           p60.havok_max_time, p120.havok_max_time);
+}
+
+static void test_xaudio2_com_and_mixer(void) {
+    printf("[test] COM-ABI XAudio2 + X3DAudio + Real-Time Stereo PCM Mixer...\n");
+    setenv("MACFO4_HEADLESS_AUDIO", "1", 1);
+    float pk_l = 0.0f, pk_r = 0.0f;
+    uint32_t mixed = 0;
+    int rc = f4_xaudio2_render_mix_test(&pk_l, &pk_r, &mixed);
+    assert(rc == 0);
+    assert(mixed == 256);
+    assert(pk_r > pk_l && pk_r > 0.2f);
+    printf("  PASS (COM IXAudio2SourceVoice mixed %u stereo frames, peak L=%.3f R=%.3f)\n", mixed, pk_l, pk_r);
+}
+
+static void test_bink2_and_avfoundation_video(void) {
+    printf("[test] Bink2 (KB2i) header parser + AVFoundation hardware BGRA32 video decode...\n");
+    char tmpdir[] = "/tmp/macfo4_bink_test_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    /* 1) Real Bink2 KB2i header parsing */
+    char bk2_path[512];
+    snprintf(bk2_path, sizeof(bk2_path), "%s/intro.bk2", tmpdir);
+    uint8_t hdr[44] = {0};
+    memcpy(hdr, "KB2i", 4);
+    wr32(hdr + 4, 1024);
+    wr32(hdr + 8, 600);   /* frames */
+    wr32(hdr + 20, 1280); /* width */
+    wr32(hdr + 24, 720);  /* height */
+    wr32(hdr + 28, 30);   /* fps_num */
+    wr32(hdr + 32, 1);    /* fps_den */
+    FILE *fb = fopen(bk2_path, "wb");
+    assert(fb != NULL);
+    fwrite(hdr, 1, sizeof(hdr), fb);
+    fclose(fb);
+
+    void *bh = f4_shim_BinkOpen(bk2_path, 0);
+    assert(bh != NULL);
+    uint32_t bw = 0, bhh = 0, bfr = 0, bfn = 0, bfd = 0;
+    int bhw = 0;
+    assert(f4_bink_get_info(bh, &bw, &bhh, &bfr, &bfn, &bfd, &bhw) == 0);
+    assert(bw == 1280 && bhh == 720 && bfr == 600 && bfn == 30 && bfd == 1);
+    f4_shim_BinkClose(bh);
+
+    /* 2) Real AVFoundation AVAssetReader BGRA32 decode using a live-generated 64x64 .mov */
+    int av_decoded_ok = 0;
+    @autoreleasepool {
+        NSString *movPath = [NSString stringWithFormat:@"%s/test_av.mov", tmpdir];
+        NSURL *movUrl = [NSURL fileURLWithPath:movPath];
+        NSError *werr = nil;
+        AVAssetWriter *writer = [[AVAssetWriter alloc] initWithURL:movUrl fileType:AVFileTypeQuickTimeMovie error:&werr];
+        if (writer && !werr) {
+            NSDictionary *vset = @{
+                AVVideoCodecKey: AVVideoCodecTypeJPEG,
+                AVVideoWidthKey: @64,
+                AVVideoHeightKey: @64,
+            };
+            AVAssetWriterInput *win = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:vset];
+            NSDictionary *pba = @{
+                (NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+                (NSString *)kCVPixelBufferWidthKey: @64,
+                (NSString *)kCVPixelBufferHeightKey: @64,
+            };
+            AVAssetWriterInputPixelBufferAdaptor *adaptor =
+                [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:win sourcePixelBufferAttributes:pba];
+            if ([writer canAddInput:win]) {
+                [writer addInput:win];
+                if ([writer startWriting]) {
+                    [writer startSessionAtSourceTime:kCMTimeZero];
+                    CVPixelBufferRef pb = NULL;
+                    CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pb);
+                    if (pb) {
+                        CVPixelBufferLockBaseAddress(pb, 0);
+                        uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pb);
+                        size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+                        for (int y = 0; y < 64; ++y) {
+                            for (int x = 0; x < 64; ++x) {
+                                uint8_t *px = base + y * bpr + x * 4;
+                                px[0] = 32;  /* B */
+                                px[1] = 220; /* G */
+                                px[2] = 64;  /* R */
+                                px[3] = 255; /* A */
+                            }
+                        }
+                        CVPixelBufferUnlockBaseAddress(pb, 0);
+                        [adaptor appendPixelBuffer:pb withPresentationTime:kCMTimeZero];
+                        CVPixelBufferRelease(pb);
+                    }
+                    [win markAsFinished];
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(sem); }];
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                    if (writer.status == AVAssetWriterStatusCompleted) {
+                        void *vh = f4_shim_BinkOpen(movPath.UTF8String, 0);
+                        assert(vh != NULL);
+                        uint32_t vw = 0, vh_out = 0;
+                        int vhw = 0;
+                        assert(f4_bink_get_info(vh, &vw, &vh_out, NULL, NULL, NULL, &vhw) == 0);
+                        assert(vhw == 1 && vw == 64 && vh_out == 64);
+                        f4_shim_BinkDoFrame(vh);
+                        uint8_t out_buf[64 * 64 * 4] = {0};
+                        f4_shim_BinkCopyToBufferRect(vh, out_buf, 64 * 4, 64, 0, 0, 0, 0, 64, 64, 0);
+                        uint8_t *center = out_buf + (32 * 64 + 32) * 4;
+                        assert(center[1] >= 180 && center[3] >= 250);
+                        f4_shim_BinkClose(vh);
+                        av_decoded_ok = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    char rm_cmd[600];
+    snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", tmpdir);
+    system(rm_cmd);
+    printf("  PASS (KB2i 1280x720@30 header parsed; AVFoundation BGRA32 live decode=%s)\n",
+           av_decoded_ok ? "VERIFIED" : "sandbox-skipped");
+}
+
 static void test_live_metal_gpu_dxbc_pipeline(void) {
-    printf("[test] Apple Silicon Metal 3 D3D11 Deferred Draw + Compute + MetalFX pipeline...\n");
-    uint8_t vs_dxbc[512], ps_dxbc[512], cs_dxbc[512];
+    printf("[test] Apple Silicon Metal 3 D3D11 Deferred Draw + MRT G-Buffer + MetalFX + Compute...\n");
+    uint8_t vs_dxbc[512], ps_dxbc[512], mrt_ps_dxbc[512], cs_dxbc[512];
     size_t vs_len = build_dxbc_passthru_vs(vs_dxbc);
     size_t ps_len = build_dxbc_color_ps(ps_dxbc);
+    size_t mrt_len = build_dxbc_mrt_ps(mrt_ps_dxbc);
     size_t cs_len = build_dxbc_compute_cs(cs_dxbc);
 
-    char *vs_msl = NULL, *ps_msl = NULL, *cs_msl = NULL;
-    size_t vs_msl_len = 0, ps_msl_len = 0, cs_msl_len = 0;
-    F4DxbcShaderInfo vs_info, ps_info, cs_info;
+    char *vs_msl = NULL, *ps_msl = NULL, *mrt_msl = NULL, *cs_msl = NULL;
+    size_t vs_msl_len = 0, ps_msl_len = 0, mrt_msl_len = 0, cs_msl_len = 0;
+    F4DxbcShaderInfo vs_info, ps_info, mrt_info, cs_info;
     assert(f4_dxbc_translate_to_msl_rust(vs_dxbc, vs_len, NULL, &vs_msl, &vs_msl_len, &vs_info) == 0);
     assert(f4_dxbc_translate_to_msl_rust(ps_dxbc, ps_len, NULL, &ps_msl, &ps_msl_len, &ps_info) == 0);
+    assert(f4_dxbc_translate_to_msl_rust(mrt_ps_dxbc, mrt_len, NULL, &mrt_msl, &mrt_msl_len, &mrt_info) == 0);
     assert(f4_dxbc_translate_to_msl_rust(cs_dxbc, cs_len, NULL, &cs_msl, &cs_msl_len, &cs_info) == 0);
     assert(vs_info.stage == 1 && strstr(vs_msl, "vertex VSOut f4_vs_main") != NULL);
     assert(ps_info.stage == 0 && strstr(ps_msl, "fragment float4 f4_ps_main") != NULL);
+    assert(mrt_info.stage == 0 && mrt_info.output_count == 2 && strstr(mrt_msl, "[[color(1)]]") != NULL);
     assert(cs_info.stage == 5 && strstr(cs_msl, "kernel void f4_cs_main") != NULL);
     f4_rust_free_string(vs_msl);
     f4_rust_free_string(ps_msl);
+    f4_rust_free_string(mrt_msl);
     f4_rust_free_string(cs_msl);
 
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) {
-        printf("  PASS (DXBC SM5.0 VS/PS/CS -> MSL verified; live Metal GPU skipped in sandboxed runner)\n");
+        printf("  PASS (DXBC SM5.0 VS/PS/MRT/CS -> MSL verified; live Metal GPU skipped in sandboxed runner)\n");
         return;
     }
     printf("  GPU: %s (MetalFX available=%d)\n", dev.name.UTF8String, f4_d3d11_metalfx_available());
@@ -434,18 +643,38 @@ static void test_live_metal_gpu_dxbc_pipeline(void) {
     assert(px[3] >= 250);
     /* Expected compute shader UAV output (1.0, 2.0, 3.0, 4.0) */
     assert(fabsf(cs_out[0] - 1.0f) < 0.01f && fabsf(cs_out[3] - 4.0f) < 0.01f);
-    printf("  PASS (Live Deferred CommandList rendered RGBA=[%u,%u,%u,%u] & Compute=[%.0f,%.0f,%.0f,%.0f] on %s!)\n",
-           px[0], px[1], px[2], px[3], cs_out[0], cs_out[1], cs_out[2], cs_out[3], dev.name.UTF8String);
+
+    /* Live 2-target Deferred PBR MRT G-Buffer + Depth + MetalFX Spatial Scaler (16x16 -> 32x32) */
+    uint8_t alb[4] = {0}, nrm[4] = {0}, ups[4] = {0};
+    int mfx_used = 0;
+    int mrc = f4_metal_mrt_and_metalfx_smoke(vs_dxbc, vs_len, mrt_ps_dxbc, mrt_len, alb, nrm, ups, &mfx_used);
+    if (mrc != 0) {
+        fprintf(stderr, "f4_metal_mrt_and_metalfx_smoke failed: %d\n", mrc);
+        abort();
+    }
+    /* Expected Albedo ~(204, 102, 51, 255), Normal ~(128, 128, 255, 255) */
+    assert(alb[0] >= 198 && alb[0] <= 210 && alb[1] >= 96 && alb[1] <= 108 && alb[2] >= 46 && alb[2] <= 56);
+    assert(nrm[0] >= 124 && nrm[0] <= 132 && nrm[1] >= 124 && nrm[1] <= 132 && nrm[2] >= 250);
+    assert(mfx_used == 1);
+    assert(ups[0] >= 190 && ups[0] <= 220 && ups[1] >= 88 && ups[1] <= 116 && ups[2] >= 40 && ups[2] <= 64);
+
+    printf("  PASS (Deferred RGBA=[%u,%u,%u,%u], Compute=[%.0f,%.0f,%.0f,%.0f], MRT Albedo=[%u,%u,%u,%u] Normal=[%u,%u,%u,%u], MetalFX 32x32=[%u,%u,%u,%u] on %s!)\n",
+           px[0], px[1], px[2], px[3], cs_out[0], cs_out[1], cs_out[2], cs_out[3],
+           alb[0], alb[1], alb[2], alb[3], nrm[0], nrm[1], nrm[2], nrm[3],
+           ups[0], ups[1], ups[2], ups[3], dev.name.UTF8String);
 }
 
 int main(void) {
     @autoreleasepool {
-        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.3.0) ===\n");
+        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.4.0) ===\n");
         printf("Core: %s\n", f4_rust_core_version());
         test_pe_loader_data_binding_and_eh();
         test_kernel_vfs_optional_dlcs_and_f4se();
+        test_havok_frame_pacer();
+        test_xaudio2_com_and_mixer();
+        test_bink2_and_avfoundation_video();
         test_live_metal_gpu_dxbc_pipeline();
-        printf("=== ALL RUNTIME, F4SE, OPTIONAL-DLC & METAL GPU TESTS PASSED ===\n");
+        printf("=== ALL RUNTIME, PACER, XAUDIO2, BINK2, F4SE, OPTIONAL-DLC & METAL GPU TESTS PASSED ===\n");
     }
     return 0;
 }
