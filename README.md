@@ -4,6 +4,9 @@
 >
 > **Zero copyrighted Bethesda / ZeniMax / Microsoft game binaries, assets, or DLC files are included or distributed.** You must provide your own legally owned PC copy of *Fallout 4* (Steam AppID `377160` or GOG `1998527297` — **Base Game Only** or with any combination of optional DLCs).
 
+> [!NOTE]
+> **AI Development Disclaimer:** Large portions of this repository — including the C/Objective-C macOS runtime shims, Rust core modules, build/retargeting tooling, AppKit installer, tests, and documentation — were generated or written with AI assistance. This project is experimental and provided as-is; please review code carefully before running it on your machine and report any bugs or edge cases via GitHub Issues.
+
 **MacFO4** brings **Fallout 4** — whether **Base Game Only (`Fallout4.esm`, zero DLCs required)** or with **any subset up to all 6 official DLCs** (*Automatron*, *Wasteland Workshop*, *Far Harbor*, *Contraptions Workshop*, *Vault-Tec Workshop*, *Nuka-World*, plus optional *High Resolution Texture Pack* & Next-Gen Creation Club plugins) — natively to **Apple Silicon Macs (M1–M6, macOS 14+)**, combining:
 
 - **[`pedroh77/MacBeth`](https://github.com/pedroh77/MacBeth)** installer & macOS runtime architecture — rebuilt from scratch as a pure native AppKit **`MacFO4 Installer.app` / `.dmg`** featuring:
