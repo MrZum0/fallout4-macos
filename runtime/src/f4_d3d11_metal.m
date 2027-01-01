@@ -36,6 +36,7 @@ static void *g_dxmt_lib = NULL;
 static void *g_metalfx_lib = NULL;
 static __weak CAMetalLayer *g_metal_layer = nil;
 static uint32_t g_layer_w = 1920, g_layer_h = 1080;
+static _Atomic uint64_t g_total_frames_presented = 0;
 
 /* ---- D3D11 ABI structs matching Windows x64 / wincompat/d3d11.h ---- */
 typedef struct F4D3D11BufferDesc {
@@ -183,6 +184,35 @@ int f4_d3d11_metalfx_available(void) {
         g_metalfx_lib = dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
     }
     return NSClassFromString(@"MTLFXSpatialScalerDescriptor") != nil ? 1 : 0;
+}
+
+uint64_t f4_d3d11_frames_presented(void) {
+    return atomic_load(&g_total_frames_presented);
+}
+
+int f4_d3d11_render_boot_frame(float r, float g, float b) {
+    @autoreleasepool {
+        CAMetalLayer *layer = g_metal_layer;
+        if (!layer) return -1;
+        id<MTLDevice> dev = layer.device ?: MTLCreateSystemDefaultDevice();
+        if (!dev) return -2;
+        layer.device = dev;
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) return -3;
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        if (!q) return -4;
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = drawable.texture;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(r, g, b, 1.0);
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
+        [enc endEncoding];
+        [cb presentDrawable:drawable];
+        [cb commit];
+        return 0;
+    }
 }
 
 /* ---- COM Base & Resource Kind Tags ---- */
@@ -693,6 +723,8 @@ static void *g_dev_vtbl[48];
 static void *g_ctx_vtbl[120];
 static void *g_sc_vtbl[20];
 static void *g_factory_vtbl[16];
+static void *g_adapter_vtbl[16];
+static void *g_output_vtbl[16];
 static void *g_res_vtbl[12];
 static int g_vtbls_init = 0;
 
@@ -1638,7 +1670,17 @@ static int32_t swapchain_present(void *self, uint32_t sync_interval, uint32_t fl
         }
         f4_pacer_wait_present(pacer);
         sc->frames_presented++;
+        atomic_fetch_add(&g_total_frames_presented, 1);
     }
+    return 0;
+}
+
+static int32_t swapchain_get_device(void *self, const void *riid, void **pp_dev) {
+    (void)riid;
+    F4MetalSwapChainObj *sc = (F4MetalSwapChainObj *)self;
+    if (!sc || !sc->dev || !pp_dev) return (int32_t)0x80070057u;
+    com_addref(sc->dev);
+    *pp_dev = sc->dev;
     return 0;
 }
 
@@ -1651,6 +1693,156 @@ static int32_t swapchain_get_buffer(void *self, uint32_t idx, const void *riid, 
     return 0;
 }
 
+static void ctx_get_device(void *self, void **pp_dev) {
+    F4MetalContextObj *ctx = (F4MetalContextObj *)self;
+    if (!pp_dev) return;
+    if (ctx && ctx->dev) {
+        com_addref(ctx->dev);
+        *pp_dev = ctx->dev;
+    } else {
+        *pp_dev = NULL;
+    }
+}
+
+static void res_get_type(void *self, uint32_t *out_dim) {
+    F4ComObj *o = (F4ComObj *)self;
+    if (!out_dim) return;
+    if (o && o->kind == F4_COM_BUFFER) *out_dim = 1;
+    else if (o && o->kind == F4_COM_TEXTURE2D) *out_dim = 3;
+    else *out_dim = 0;
+}
+
+static void res_get_desc(void *self, void *desc_out) {
+    F4ComObj *o = (F4ComObj *)self;
+    if (!o || !desc_out) return;
+    if (o->kind == F4_COM_BUFFER) {
+        F4MetalBufferObj *b = (F4MetalBufferObj *)o;
+        F4D3D11BufferDesc *d = (F4D3D11BufferDesc *)desc_out;
+        memset(d, 0, sizeof(*d));
+        d->ByteWidth = b->byte_width;
+        d->BindFlags = b->bind_flags;
+        d->StructureByteStride = b->stride;
+    } else if (o->kind == F4_COM_TEXTURE2D) {
+        F4MetalTexture2DObj *t = (F4MetalTexture2DObj *)o;
+        F4D3D11Texture2DDesc *d = (F4D3D11Texture2DDesc *)desc_out;
+        memset(d, 0, sizeof(*d));
+        d->Width = t->width;
+        d->Height = t->height;
+        d->MipLevels = t->mip_levels ? t->mip_levels : 1;
+        d->ArraySize = t->array_size ? t->array_size : 1;
+        d->Format = t->dxgi_format ? t->dxgi_format : 87;
+        d->SampleCount = 1;
+        d->BindFlags = t->bind_flags;
+    }
+}
+
+/* ---- DXGI Factory / Adapter / Output COM methods for BSGraphics::InitWindows ---- */
+typedef struct F4DxgiModeDesc {
+    uint32_t Width, Height;
+    uint32_t RefreshNum, RefreshDen;
+    uint32_t Format, ScanlineOrdering, Scaling;
+} F4DxgiModeDesc;
+
+typedef struct F4DxgiAdapterDesc {
+    uint16_t Description[128];
+    uint32_t VendorId, DeviceId, SubSysId, Revision;
+    size_t DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+    uint32_t LuidLow;
+    int32_t LuidHigh;
+} F4DxgiAdapterDesc;
+
+typedef struct F4DxgiOutputDesc {
+    uint16_t DeviceName[32];
+    int32_t left, top, right, bottom;
+    int32_t AttachedToDesktop;
+    uint32_t Rotation;
+    void *Monitor;
+} F4DxgiOutputDesc;
+
+static int32_t output_get_desc(void *self, void *desc_raw) {
+    (void)self;
+    if (!desc_raw) return (int32_t)0x80070057u;
+    F4DxgiOutputDesc *d = (F4DxgiOutputDesc *)desc_raw;
+    memset(d, 0, sizeof(*d));
+    const char *nm = "\\\\.\\DISPLAY1";
+    for (size_t i = 0; nm[i] && i < 31; ++i) d->DeviceName[i] = (uint16_t)(unsigned char)nm[i];
+    d->right = (int32_t)(g_layer_w ? g_layer_w : 1920);
+    d->bottom = (int32_t)(g_layer_h ? g_layer_h : 1080);
+    d->AttachedToDesktop = 1;
+    d->Rotation = 1; /* DXGI_MODE_ROTATION_IDENTITY */
+    return 0;
+}
+
+static int32_t output_get_display_mode_list(void *self, uint32_t fmt, uint32_t flags, uint32_t *num_modes, void *modes_raw) {
+    (void)self; (void)flags;
+    if (!num_modes) return (int32_t)0x80070057u;
+    static const uint32_t kModes[][2] = {
+        { 1280, 720 }, { 1440, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }
+    };
+    const uint32_t count = (uint32_t)(sizeof(kModes) / sizeof(kModes[0]));
+    if (!modes_raw) {
+        *num_modes = count;
+        return 0;
+    }
+    uint32_t n = *num_modes < count ? *num_modes : count;
+    F4DxgiModeDesc *out = (F4DxgiModeDesc *)modes_raw;
+    for (uint32_t i = 0; i < n; ++i) {
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].Width = kModes[i][0];
+        out[i].Height = kModes[i][1];
+        out[i].RefreshNum = 60;
+        out[i].RefreshDen = 1;
+        out[i].Format = fmt ? fmt : 28;
+    }
+    *num_modes = n;
+    return 0;
+}
+
+static int32_t adapter_enum_outputs(void *self, uint32_t idx, void **pp_out) {
+    (void)self;
+    if (!pp_out) return (int32_t)0x80070057u;
+    if (idx != 0) { *pp_out = NULL; return (int32_t)0x887A0002u; /* DXGI_ERROR_NOT_FOUND */ }
+    F4ComObj *o = (F4ComObj *)f4_rust_calloc(1, sizeof(F4ComObj));
+    o->vtbl = g_output_vtbl;
+    o->ref_count = 1;
+    *pp_out = o;
+    return 0;
+}
+
+static int32_t adapter_get_desc(void *self, void *desc_raw) {
+    (void)self;
+    if (!desc_raw) return (int32_t)0x80070057u;
+    F4DxgiAdapterDesc *d = (F4DxgiAdapterDesc *)desc_raw;
+    memset(d, 0, sizeof(*d));
+    const char *gpu_name = "Apple Silicon Metal 3 GPU";
+    size_t vram = 4ULL << 30;
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (dev) {
+            if (dev.name.UTF8String) gpu_name = dev.name.UTF8String;
+            if (dev.recommendedMaxWorkingSetSize > 0) vram = (size_t)dev.recommendedMaxWorkingSetSize;
+        }
+        for (size_t i = 0; gpu_name[i] && i < 127; ++i) d->Description[i] = (uint16_t)(unsigned char)gpu_name[i];
+    }
+    d->VendorId = 0x106Bu; /* Apple */
+    d->DeviceId = 0x0001u;
+    d->DedicatedVideoMemory = vram;
+    d->SharedSystemMemory = vram;
+    d->LuidLow = 1;
+    return 0;
+}
+
+static int32_t factory_enum_adapters(void *self, uint32_t idx, void **pp_adapter) {
+    (void)self;
+    if (!pp_adapter) return (int32_t)0x80070057u;
+    if (idx != 0) { *pp_adapter = NULL; return (int32_t)0x887A0002u; /* DXGI_ERROR_NOT_FOUND */ }
+    F4ComObj *a = (F4ComObj *)f4_rust_calloc(1, sizeof(F4ComObj));
+    a->vtbl = g_adapter_vtbl;
+    a->ref_count = 1;
+    *pp_adapter = a;
+    return 0;
+}
+
 /* ---- Master COM Vtable Initialization (exact D3D11 / DXGI slot indices) ---- */
 static void init_d3d11_vtables(void) {
     if (g_vtbls_init) return;
@@ -1658,6 +1850,8 @@ static void init_d3d11_vtables(void) {
     g_res_vtbl[0] = (void *)com_qi;
     g_res_vtbl[1] = (void *)com_addref;
     g_res_vtbl[2] = (void *)com_release;
+    g_res_vtbl[7] = (void *)res_get_type;
+    g_res_vtbl[10] = (void *)res_get_desc;
 
     for (int i = 0; i < 48; ++i) g_dev_vtbl[i] = (void *)dev_stub_ok;
     g_dev_vtbl[0]  = (void *)com_qi;
@@ -1686,6 +1880,7 @@ static void init_d3d11_vtables(void) {
     g_ctx_vtbl[0]   = (void *)com_qi;
     g_ctx_vtbl[1]   = (void *)com_addref;
     g_ctx_vtbl[2]   = (void *)com_release;
+    g_ctx_vtbl[3]   = (void *)ctx_get_device;
     g_ctx_vtbl[7]   = (void *)ctx_vs_set_cb;
     g_ctx_vtbl[8]   = (void *)ctx_ps_set_srv;
     g_ctx_vtbl[9]   = (void *)ctx_ps_set_shader;
@@ -1727,6 +1922,7 @@ static void init_d3d11_vtables(void) {
     g_sc_vtbl[0] = (void *)com_qi;
     g_sc_vtbl[1] = (void *)com_addref;
     g_sc_vtbl[2] = (void *)com_release;
+    g_sc_vtbl[7] = (void *)swapchain_get_device; /* IDXGIDeviceSubObject::GetDevice */
     g_sc_vtbl[8] = (void *)swapchain_present;    /* IDXGISwapChain::Present */
     g_sc_vtbl[9] = (void *)swapchain_get_buffer; /* IDXGISwapChain::GetBuffer */
 
@@ -1734,6 +1930,21 @@ static void init_d3d11_vtables(void) {
     g_factory_vtbl[0] = (void *)com_qi;
     g_factory_vtbl[1] = (void *)com_addref;
     g_factory_vtbl[2] = (void *)com_release;
+    g_factory_vtbl[7] = (void *)factory_enum_adapters;
+
+    for (int i = 0; i < 16; ++i) g_adapter_vtbl[i] = (void *)dev_stub_ok;
+    g_adapter_vtbl[0] = (void *)com_qi;
+    g_adapter_vtbl[1] = (void *)com_addref;
+    g_adapter_vtbl[2] = (void *)com_release;
+    g_adapter_vtbl[7] = (void *)adapter_enum_outputs;
+    g_adapter_vtbl[8] = (void *)adapter_get_desc;
+
+    for (int i = 0; i < 16; ++i) g_output_vtbl[i] = (void *)dev_stub_ok;
+    g_output_vtbl[0] = (void *)com_qi;
+    g_output_vtbl[1] = (void *)com_addref;
+    g_output_vtbl[2] = (void *)com_release;
+    g_output_vtbl[7] = (void *)output_get_desc;
+    g_output_vtbl[8] = (void *)output_get_display_mode_list;
     g_vtbls_init = 1;
 }
 
@@ -1814,14 +2025,24 @@ int32_t f4_shim_D3D11CreateDeviceAndSwapChain(
     if (hr != 0) return hr;
     if (pp_device) *pp_device = dev;
     if (pp_sc) {
+        uint32_t sc_w = g_layer_w ? g_layer_w : 1920;
+        uint32_t sc_h = g_layer_h ? g_layer_h : 1080;
+        if (sc_desc) {
+            const uint32_t *dw = (const uint32_t *)sc_desc;
+            if (dw[0] >= 320 && dw[0] <= 7680 && dw[1] >= 200 && dw[1] <= 4320) {
+                sc_w = dw[0];
+                sc_h = dw[1];
+            }
+        }
+        fprintf(stderr, "[MacFO4] D3D11CreateDeviceAndSwapChain(%ux%u) -> Metal 3 GPU\n", sc_w, sc_h);
         F4MetalSwapChainObj *sc = (F4MetalSwapChainObj *)f4_rust_calloc(1, sizeof(F4MetalSwapChainObj));
         sc->base.vtbl = g_sc_vtbl;
         sc->base.ref_count = 1;
         sc->base.kind = F4_COM_SWAPCHAIN;
         sc->base.destroy_fn = destroy_swapchain;
         sc->dev = (F4MetalDeviceObj *)dev;
-        sc->width = g_layer_w;
-        sc->height = g_layer_h;
+        sc->width = sc_w;
+        sc->height = sc_h;
         F4D3D11Texture2DDesc bbDesc = { sc->width, sc->height, 1, 1, 87 /* BGRA8 */, 1, 0, 0, 0x20u | 0x08u, 0, 0 };
         void *bb = NULL;
         if (dev_create_tex2d(dev, &bbDesc, NULL, &bb) == 0) {

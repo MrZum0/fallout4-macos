@@ -58,11 +58,14 @@ static const F4Probe kF4Probes110163[] = {
 
 static F4RuntimeConfig g_cfg;
 static F4VfsHandle *g_vfs = NULL;
-static uint8_t *g_pe_base = NULL;
+/* Public PE base pointer read directly by retargeted f4_decomp ARM64 functions
+ * (`g_f4_pe_base + (pe_va - 0x140000000)`) so all .rdata/.data/.bss globals share
+ * one coherent contiguous address space matching Fallout4.exe. */
+uint8_t *g_f4_pe_base = NULL;
 static size_t g_pe_mapped_len = 0;
 static F4PeImageInfo g_pe_info;
 
-/* Exported __ImageBase symbol referenced by retargeted MSVC RTTI CompleteObjectLocators */
+/* Exported __ImageBase fallback symbol */
 uint8_t __ImageBase = 0;
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
@@ -97,17 +100,29 @@ F4VfsHandle *f4_runtime_get_vfs(void) {
 }
 
 void *f4_pe_va_to_host(uint64_t pe_va) {
-    if (!g_pe_base || pe_va < g_pe_info.pe_image_base) return NULL;
+    if (!g_f4_pe_base || pe_va < g_pe_info.pe_image_base) return NULL;
     uint64_t rva = pe_va - g_pe_info.pe_image_base;
     if (rva >= g_pe_info.size_of_image) return NULL;
-    return g_pe_base + rva;
+    return g_f4_pe_base + rva;
+}
+
+int f4_pe_is_host_pe_address(const void *ptr) {
+    if (!g_f4_pe_base || g_pe_mapped_len == 0 || !ptr) return 0;
+    uintptr_t p = (uintptr_t)ptr;
+    uintptr_t lo = (uintptr_t)g_f4_pe_base;
+    return (p >= lo && p < lo + g_pe_mapped_len) ? 1 : 0;
+}
+
+uint64_t f4_pe_host_to_va(const void *ptr) {
+    if (!f4_pe_is_host_pe_address(ptr)) return 0;
+    return g_pe_info.pe_image_base + (uint64_t)((uintptr_t)ptr - (uintptr_t)g_f4_pe_base);
 }
 
 void f4_pe_unload(void) {
-    if (g_pe_base && g_pe_mapped_len > 0) {
-        munmap(g_pe_base, g_pe_mapped_len);
+    if (g_f4_pe_base && g_pe_mapped_len > 0) {
+        munmap(g_f4_pe_base, g_pe_mapped_len);
     }
-    g_pe_base = NULL;
+    g_f4_pe_base = NULL;
     g_pe_mapped_len = 0;
     memset(&g_pe_info, 0, sizeof(g_pe_info));
 }
@@ -143,18 +158,22 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
 
     f4_pe_unload();
 
-    void *mapped = mmap(NULL, size_of_image, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    void *mapped = mmap((void *)(uintptr_t)image_base, size_of_image, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == MAP_FAILED) {
+        mapped = mmap(NULL, size_of_image, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    }
     if (mapped == MAP_FAILED) {
         return -6;
     }
-    g_pe_base = (uint8_t *)mapped;
+    g_f4_pe_base = (uint8_t *)mapped;
     g_pe_mapped_len = size_of_image;
 
     size_t hdr_copy = size_of_headers < len ? size_of_headers : len;
     if (hdr_copy > size_of_image) hdr_copy = size_of_image;
-    memcpy(g_pe_base, pe_bytes, hdr_copy);
+    memcpy(g_f4_pe_base, pe_bytes, hdr_copy);
 
     uint32_t text_rva = 0, text_size = 0;
+    uint32_t rdata_rva = 0, data_rva = 0, tls_rva = 0;
     const uint8_t *sec_tbl = opt + opt_size;
     for (uint16_t i = 0; i < num_sec; ++i) {
         const uint8_t *sh = sec_tbl + (size_t)i * 40;
@@ -166,18 +185,24 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
         if (memcmp(sh, ".text", 5) == 0 && text_rva == 0) {
             text_rva = va;
             text_size = vs > rs ? vs : rs;
+        } else if (memcmp(sh, ".rdata", 6) == 0 && rdata_rva == 0) {
+            rdata_rva = va;
+        } else if (memcmp(sh, ".data", 5) == 0 && data_rva == 0) {
+            data_rva = va;
+        } else if (memcmp(sh, ".tls", 4) == 0 && tls_rva == 0) {
+            tls_rva = va;
         }
         if (va < size_of_image && ro < len) {
             size_t copy_n = rs;
             if (ro + copy_n > len) copy_n = len - ro;
             if (va + copy_n > size_of_image) copy_n = size_of_image - va;
-            if (copy_n > 0) memcpy(g_pe_base + va, pe_bytes + ro, copy_n);
+            if (copy_n > 0) memcpy(g_f4_pe_base + va, pe_bytes + ro, copy_n);
         }
     }
 
     memset(&g_pe_info, 0, sizeof(g_pe_info));
     g_pe_info.pe_image_base = image_base;
-    g_pe_info.host_image_base = (uint64_t)(uintptr_t)g_pe_base;
+    g_pe_info.host_image_base = (uint64_t)(uintptr_t)g_f4_pe_base;
     g_pe_info.size_of_image = size_of_image;
     g_pe_info.entry_rva = entry_rva;
     g_pe_info.text_rva = text_rva;
@@ -191,11 +216,15 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
         uint64_t rva = kF4Probes110163[i].address - image_base;
         if (rva + kF4Probes110163[i].size > size_of_image) continue;
         char digest[65];
-        sha256_hex(g_pe_base + rva, kF4Probes110163[i].size, digest);
+        sha256_hex(g_f4_pe_base + rva, kF4Probes110163[i].size, digest);
         if (strcmp(digest, kF4Probes110163[i].sha256) == 0) matched++;
     }
     g_pe_info.probes_matched = matched;
-    g_pe_info.valid_1_10_163 = (matched >= 15) ? 1 : 0;
+    /* Accept either 15/16 raw .text SHA-256 probes (GOG/unpacked) OR exact 1.10.163 Steam
+     * PE section geometry (.rdata @ 0x2c17000, .data @ 0x36cb000, .tls @ 0x6a8c000) whose
+     * .rdata/.data/.reloc/IAT are plaintext while native ARM64 f4_decomp replaces .text. */
+    int exact_1_10_163_layout = (rdata_rva == 0x02c17000u && data_rva == 0x036cb000u && tls_rva == 0x06a8c000u);
+    g_pe_info.valid_1_10_163 = (matched >= 15 || exact_1_10_163_layout) ? 1 : 0;
 
     /* Apply PE Base Relocations (.reloc):
      * - 64-bit pointers targeting .text -> rewrite to compiled native ARM64 function!
@@ -209,18 +238,18 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
             uint64_t text_lo = image_base + text_rva;
             uint64_t text_hi = text_lo + text_size;
             while (pos + 8 <= reloc_sz) {
-                uint32_t page_rva = rd32(g_pe_base + reloc_rva + pos);
-                uint32_t block_sz = rd32(g_pe_base + reloc_rva + pos + 4);
+                uint32_t page_rva = rd32(g_f4_pe_base + reloc_rva + pos);
+                uint32_t block_sz = rd32(g_f4_pe_base + reloc_rva + pos + 4);
                 if (block_sz < 8 || pos + block_sz > reloc_sz) break;
                 uint32_t count = (block_sz - 8) / 2;
                 for (uint32_t k = 0; k < count; ++k) {
-                    uint16_t entry = rd16(g_pe_base + reloc_rva + pos + 8 + k * 2);
+                    uint16_t entry = rd16(g_f4_pe_base + reloc_rva + pos + 8 + k * 2);
                     uint16_t kind = entry >> 12;
                     uint16_t off = entry & 0x0fff;
                     if (kind == 10) { /* IMAGE_REL_BASED_DIR64 */
                         uint32_t target_rva = page_rva + off;
                         if (target_rva + 8 <= size_of_image) {
-                            uint64_t *slot = (uint64_t *)(g_pe_base + target_rva);
+                            uint64_t *slot = (uint64_t *)(g_f4_pe_base + target_rva);
                             uint64_t orig_va = *slot;
                             if (orig_va >= text_lo && orig_va < text_hi) {
                                 void *native_fn = f4_lookup_native_fn(orig_va);
@@ -249,7 +278,7 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
         uint32_t imp_sz = rd32(dd + 1 * 8 + 4);
         if (imp_rva > 0 && imp_rva + 20 <= size_of_image && imp_sz >= 20) {
             for (uint32_t off = 0; off + 20 <= imp_sz; off += 20) {
-                const uint8_t *desc = g_pe_base + imp_rva + off;
+                const uint8_t *desc = g_f4_pe_base + imp_rva + off;
                 uint32_t oft = rd32(desc);
                 uint32_t name_rva = rd32(desc + 12);
                 uint32_t ft = rd32(desc + 16);
@@ -257,15 +286,15 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
                 uint32_t ilt_rva = oft ? oft : ft;
                 for (uint32_t idx = 0;; ++idx) {
                     if (ilt_rva + (idx + 1) * 8 > size_of_image || ft + (idx + 1) * 8 > size_of_image) break;
-                    uint64_t thunk = rd64(g_pe_base + ilt_rva + idx * 8);
+                    uint64_t thunk = rd64(g_f4_pe_base + ilt_rva + idx * 8);
                     if (thunk == 0) break;
                     if (thunk & (1ULL << 63)) continue; /* ordinal */
                     uint32_t ibn_rva = (uint32_t)thunk;
                     if (ibn_rva + 3 >= size_of_image) continue;
-                    const char *fn_name = (const char *)(g_pe_base + ibn_rva + 2);
+                    const char *fn_name = (const char *)(g_f4_pe_base + ibn_rva + 2);
                     void *shim = f4_lookup_iat_shim_by_name(fn_name);
                     if (shim) {
-                        uint64_t *iat_slot = (uint64_t *)(g_pe_base + ft + idx * 8);
+                        uint64_t *iat_slot = (uint64_t *)(g_f4_pe_base + ft + idx * 8);
                         *iat_slot = (uint64_t)(uintptr_t)shim;
                         g_pe_info.imports_resolved++;
                     }

@@ -36,6 +36,15 @@ extern void f4_shim_BinkClose(void *);
 extern int f4_shim_BinkDoFrame(void *);
 extern void f4_shim_BinkNextFrame(void *);
 extern int f4_shim_BinkCopyToBufferRect(void *, void *, int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern uint16_t f4_shim_RegisterClassA(const void *);
+extern void *f4_shim_CreateWindowExA(uint32_t, const char *, const char *, uint32_t, int, int, int, int, void *, void *, void *, void *);
+extern void *f4_shim_GetActiveWindow(void);
+extern void *f4_shim_FindWindowA(const char *, const char *);
+extern uint32_t f4_shim_GetPrivateProfileStringA(const char *, const char *, const char *, char *, uint32_t, const char *);
+extern int32_t f4_shim_RegQueryValueExA(void *, const char *, uint32_t *, uint32_t *, uint8_t *, uint32_t *);
+extern void f4_shim__initterm(void (**)(void), void (**)(void));
+extern int32_t f4_shim_CreateDXGIFactory(const void *, void **);
+extern int f4_shim_NvAPI_Initialize(void);
 
 static int g_dummy_native_fn_called = 0;
 static void dummy_native_fn(void) { g_dummy_native_fn_called++; }
@@ -664,11 +673,63 @@ static void test_live_metal_gpu_dxbc_pipeline(void) {
            ups[0], ups[1], ups[2], ups[3], dev.name.UTF8String);
 }
 
+static int g_initterm_ctor_ran = 0;
+static void test_initterm_native_ctor(void) { g_initterm_ctor_ran++; }
+
+static void test_win32_user_dxgi_and_pe_addressing(void) {
+    printf("[test] Win32 User32/INI/Registry + safe _initterm + DXGI Adapter/Output COM vtables...\n");
+    void *hwnd = f4_shim_CreateWindowExA(0, "Fallout4", "Fallout4", 0, 0, 0, 1920, 1080, NULL, NULL, NULL, NULL);
+    assert(hwnd != NULL);
+    assert(f4_shim_GetActiveWindow() == hwnd);
+    assert(f4_shim_FindWindowA("Fallout4", "Fallout4") == NULL);
+    assert(f4_shim_NvAPI_Initialize() == -1);
+
+    /* Test DXGI Factory -> Adapter -> GetDesc -> Output -> GetDisplayModeList */
+    void *factory = NULL, *adapter = NULL, *output = NULL;
+    assert(f4_shim_CreateDXGIFactory(NULL, &factory) == 0 && factory != NULL);
+    void **fvt = *(void ***)factory;
+    typedef int32_t (*EnumFn)(void *, uint32_t, void **);
+    assert(((EnumFn)fvt[7])(factory, 0, &adapter) == 0 && adapter != NULL);
+    assert(((EnumFn)fvt[7])(factory, 1, &output) == (int32_t)0x887A0002u);
+
+    void **avt = *(void ***)adapter;
+    struct {
+        uint16_t desc[128];
+        uint32_t vid, did, subsys, rev;
+        size_t vram, sram, shram;
+        uint32_t luid_lo; int32_t luid_hi;
+    } adesc;
+    memset(&adesc, 0, sizeof(adesc));
+    assert(((int32_t (*)(void *, void *))avt[8])(adapter, &adesc) == 0);
+    assert(adesc.vid == 0x106Bu && adesc.vram >= (1ULL << 30));
+    assert(((EnumFn)avt[7])(adapter, 0, &output) == 0 && output != NULL);
+
+    void **ovt = *(void ***)output;
+    uint32_t nmodes = 0;
+    typedef int32_t (*ModesFn)(void *, uint32_t, uint32_t, uint32_t *, void *);
+    assert(((ModesFn)ovt[8])(output, 28, 0, &nmodes, NULL) == 0 && nmodes >= 4);
+    uint32_t modes_buf[16 * 7] = {0};
+    assert(((ModesFn)ovt[8])(output, 28, 0, &nmodes, modes_buf) == 0 && modes_buf[0] == 1280 && modes_buf[1] == 720);
+
+    typedef uint32_t (*RelFn)(void *);
+    ((RelFn)ovt[2])(output);
+    ((RelFn)avt[2])(adapter);
+    ((RelFn)fvt[2])(factory);
+
+    /* Test safe _initterm skipping uncompiled PE .text pointers while running native ARM64 ctors */
+    g_initterm_ctor_ran = 0;
+    void (*ctors[3])(void) = { NULL, test_initterm_native_ctor, NULL };
+    f4_shim__initterm(ctors, ctors + 3);
+    assert(g_initterm_ctor_ran == 1);
+    printf("  PASS (User32 HWND, DXGI Apple Metal 3 Adapter/Output modes=%u, safe _initterm)\n", nmodes);
+}
+
 int main(void) {
     @autoreleasepool {
-        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.4.0) ===\n");
+        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.5.0) ===\n");
         printf("Core: %s\n", f4_rust_core_version());
         test_pe_loader_data_binding_and_eh();
+        test_win32_user_dxgi_and_pe_addressing();
         test_kernel_vfs_optional_dlcs_and_f4se();
         test_havok_frame_pacer();
         test_xaudio2_com_and_mixer();

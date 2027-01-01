@@ -29,3 +29,12 @@ int f4_shim_GFSDK_GodraysLib_GetInternalDepth(void *ctx, void **out_dsv) {
     return 0;
 }
 int f4_shim_GFSDK_GodraysLib_SetDebugMode(void *ctx, uint32_t mode) { (void)ctx; (void)mode; return 0; }
+
+/* NVIDIA NVAPI shims: report NVAPI unavailable on Apple Silicon so Fallout 4 cleanly uses standard D3D11/Metal paths */
+int f4_shim_NvAPI_Initialize(void) { return -1; }
+int f4_shim_NvAPI_Unload(void) { return 0; }
+int f4_shim_NvAPI_EnumPhysicalGPUs(void **handles, uint32_t *count) {
+    (void)handles;
+    if (count) *count = 0;
+    return -1;
+}

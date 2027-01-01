@@ -256,6 +256,9 @@ extern int32_t f4_shim_X3DAudioInitialize(uint32_t, float, uint8_t *);
 extern void f4_shim_X3DAudioCalculate(const uint8_t *, const void *, const void *, uint32_t, void *);
 extern int32_t f4_shim_XAudio2Create(void **, uint32_t, uint32_t);
 extern int f4_shim_GFSDK_SSAO_CreateContext_D3D11(void *, void **, const void *, uint64_t);
+extern int f4_shim_NvAPI_Initialize(void);
+extern int f4_shim_NvAPI_Unload(void);
+extern int f4_shim_NvAPI_EnumPhysicalGPUs(void **, uint32_t *);
 extern void f4_shim_RaiseException(uint32_t, uint32_t, uint32_t, const uintptr_t *);
 extern void f4_shim__CxxThrowException(void *, const void *);
 extern int32_t f4_shim___CxxFrameHandler3(void *, void *, void *, void *);
@@ -271,34 +274,206 @@ extern void f4_shim__Xinvalid_argument(const char *);
 extern void f4_shim__Xoverflow_error(const char *);
 extern void f4_shim__Xruntime_error(const char *);
 
+/* User32 / GDI / Shell / Registry / INI / Time / MSVC CRT shims from f4_win32_user.c */
+extern uint16_t f4_shim_RegisterClassA(const void *);
+extern int f4_shim_UnregisterClassA(const char *, void *);
+extern void *f4_shim_CreateWindowExA(uint32_t, const char *, const char *, uint32_t, int, int, int, int, void *, void *, void *, void *);
+extern int f4_shim_DestroyWindow(void *);
+extern intptr_t f4_shim_DefWindowProcA(void *, uint32_t, uintptr_t, intptr_t);
+extern int f4_shim_ShowWindow(void *, int);
+extern int f4_shim_SetForegroundWindow(void *);
+extern int f4_shim_SetWindowPos(void *, void *, int, int, int, int, uint32_t);
+extern int f4_shim_SetWindowTextA(void *, const char *);
+extern void *f4_shim_GetActiveWindow(void);
+extern void *f4_shim_GetForegroundWindow(void);
+extern void *f4_shim_FindWindowA(const char *, const char *);
+extern int f4_shim_IsIconic(void *);
+extern int f4_shim_GetSystemMetrics(int);
+extern int f4_shim_SetRect(void *, int, int, int, int);
+extern int f4_shim_AdjustWindowRect(void *, uint32_t, int);
+extern int f4_shim_GetClientRect(void *, void *);
+extern int f4_shim_GetWindowRect(void *, void *);
+extern int f4_shim_ClientToScreen(void *, void *);
+extern void *f4_shim_GetStockObject(int);
+extern void *f4_shim_GetDC(void *);
+extern int f4_shim_GetDeviceCaps(void *, int);
+extern int f4_shim_MessageBoxA(void *, const char *, const char *, uint32_t);
+extern int f4_shim_MessageBoxW(void *, const uint16_t *, const uint16_t *, uint32_t);
+extern int16_t f4_shim_GetAsyncKeyState(int);
+extern int f4_shim_RegisterRawInputDevices(const void *, uint32_t, uint32_t);
+extern uint32_t f4_shim_GetRawInputData(void *, uint32_t, void *, uint32_t *, uint32_t);
+extern void *f4_shim_GetModuleHandleA(const char *);
+extern void *f4_shim_GetModuleHandleW(const uint16_t *);
+extern uint32_t f4_shim_GetModuleFileNameA(void *, char *, uint32_t);
+extern uint32_t f4_shim_GetModuleFileNameW(void *, uint16_t *, uint32_t);
+extern void f4_shim_ExitProcess(uint32_t);
+extern void f4_shim_ExitThread(uint32_t);
+extern uint32_t f4_shim_SleepEx(uint32_t, int);
+extern int f4_shim_SwitchToThread(void);
+extern uint32_t f4_shim_ResumeThread(void *);
+extern uint32_t f4_shim_SuspendThread(void *);
+extern uintptr_t f4_shim_SetThreadAffinityMask(void *, uintptr_t);
+extern int f4_shim_GetExitCodeThread(void *, uint32_t *);
+extern uint32_t f4_shim_GetThreadId(void *);
+extern void *f4_shim_GetProcessHeap(void);
+extern void *f4_shim_HeapAlloc(void *, uint32_t, size_t);
+extern int f4_shim_HeapFree(void *, uint32_t, void *);
+extern void *f4_shim_GlobalAlloc(uint32_t, size_t);
+extern void *f4_shim_GlobalFree(void *);
+extern void *f4_shim_GlobalLock(void *);
+extern int f4_shim_GlobalUnlock(void *);
+extern void f4_shim_InitializeSRWLock(void *);
+extern void f4_shim_AcquireSRWLockExclusive(void *);
+extern uint8_t f4_shim_TryAcquireSRWLockExclusive(void *);
+extern uint8_t f4_shim_TryAcquireSRWLockShared(void *);
+extern void *f4_shim_OpenEventA(uint32_t, int, const char *);
+extern void *f4_shim_OpenMutexA(uint32_t, int, const char *);
+extern void *f4_shim_CreateSemaphoreW(void *, int32_t, int32_t, const uint16_t *);
+extern void *f4_shim_LoadLibraryExW(const uint16_t *, void *, uint32_t);
+extern void f4_shim_OutputDebugStringW(const uint16_t *);
+extern int f4_shim_IsDebuggerPresent(void);
+extern void f4_shim_DebugBreak(void);
+extern uint32_t f4_shim_SetErrorMode(uint32_t);
+extern void *f4_shim_EncodePointer(void *);
+extern void *f4_shim_DecodePointer(void *);
+extern uint16_t f4_shim_RtlCaptureStackBackTrace(uint32_t, uint32_t, void **, uint32_t *);
+extern int32_t f4_shim_CoInitialize(void *);
+extern int32_t f4_shim_CoCreateGuid(void *);
+extern void *f4_shim_CoTaskMemAlloc(size_t);
+extern void f4_shim_CoTaskMemFree(void *);
+extern uint32_t f4_shim_GetFileAttributesA(const char *);
+extern uint32_t f4_shim_GetFileAttributesW(const uint16_t *);
+extern int f4_shim_GetFileAttributesExA(const char *, int, void *);
+extern int f4_shim_SetFileAttributesA(const char *, uint32_t);
+extern int f4_shim_DeleteFileW(const uint16_t *);
+extern int f4_shim_CreateDirectoryW(const uint16_t *, void *);
+extern int f4_shim_CopyFileA(const char *, const char *, int);
+extern int f4_shim_FlushFileBuffers(void *);
+extern int f4_shim_SetEndOfFile(void *);
+extern uint32_t f4_shim_GetFileSize(void *, uint32_t *);
+extern int f4_shim_GetFileSizeEx(void *, int64_t *);
+extern uint32_t f4_shim_SetFilePointer(void *, int32_t, int32_t *, uint32_t);
+extern int f4_shim_SetFilePointerEx(void *, int64_t, int64_t *, uint32_t);
+extern void *f4_shim_FindFirstFileW(const uint16_t *, void *);
+extern int f4_shim_FindNextFileW(void *, void *);
+extern uint32_t f4_shim_GetSystemDirectoryA(char *, uint32_t);
+extern uint32_t f4_shim_GetSystemDirectoryW(uint16_t *, uint32_t);
+extern uint32_t f4_shim_GetFullPathNameW(const uint16_t *, uint32_t, uint16_t *, uint16_t **);
+extern int32_t f4_shim_SHGetFolderPathA(void *, int, void *, uint32_t, char *);
+extern uint32_t f4_shim_GetPrivateProfileStringA(const char *, const char *, const char *, char *, uint32_t, const char *);
+extern uint32_t f4_shim_GetPrivateProfileIntA(const char *, const char *, int, const char *);
+extern int f4_shim_WritePrivateProfileStringA(const char *, const char *, const char *, const char *);
+extern int32_t f4_shim_RegOpenKeyExA(void *, const char *, uint32_t, uint32_t, void **);
+extern int32_t f4_shim_RegCreateKeyExA(void *, const char *, uint32_t, char *, uint32_t, uint32_t, void *, void **, uint32_t *);
+extern int32_t f4_shim_RegQueryValueExA(void *, const char *, uint32_t *, uint32_t *, uint8_t *, uint32_t *);
+extern int32_t f4_shim_RegSetValueExA(void *, const char *, uint32_t, uint32_t, const uint8_t *, uint32_t);
+extern int32_t f4_shim_RegCloseKey(void *);
+extern void f4_shim_GetLocalTime(void *);
+extern void f4_shim_GetSystemTimeAsFileTime(uint64_t *);
+extern uint32_t f4_shim_GetTimeZoneInformation(void *);
+extern int f4_shim_FileTimeToLocalFileTime(const uint64_t *, uint64_t *);
+extern int f4_shim_FileTimeToSystemTime(const uint64_t *, void *);
+extern int f4_shim_SystemTimeToFileTime(const void *, uint64_t *);
+extern int32_t f4_shim_CompareFileTime(const uint64_t *, const uint64_t *);
+extern uint16_t f4_shim___crtGetShowWindowMode(void);
+extern void f4_shim__amsg_exit(int);
+extern void f4_shim__cexit(void);
+extern int f4_shim__ismbblead(uint32_t);
+extern int f4_shim__IsNonwritableInCurrentImage(uint8_t *);
+extern int f4_shim__XcptFilter(uint32_t, void *);
+extern void f4_shim__initterm(void (**)(void), void (**)(void));
+extern int f4_shim__initterm_e(int (**)(void), int (**)(void));
+extern int64_t f4_shim__time64(int64_t *);
+extern int f4_shim_lstrlenW(const uint16_t *);
+extern int f4_shim_lstrcmpA(const char *, const char *);
+extern int f4_shim_sprintf_s(char *, size_t, const char *, ...);
+extern int f4_shim_fopen_s(FILE **, const char *, const char *);
+extern int f4_shim_freopen_s(FILE **, const char *, const char *, FILE *);
+extern void *f4_shim_bsearch_s(const void *, const void *, size_t, size_t, int (*)(void *, const void *, const void *), void *);
+extern int f4_shim_sscanf_s(const char *, const char *, ...);
+extern int f4_shim_strncat_s(char *, size_t, const char *, size_t);
+extern int f4_shim_vsprintf_s(char *, size_t, const char *, void *);
+extern int f4_shim__vsnprintf_s(char *, size_t, size_t, const char *, void *);
+extern int f4_shim_vsnprintf_s(char *, size_t, size_t, const char *, void *);
+extern int f4_shim_GetUserNameA(char *, uint32_t *);
+extern int f4_shim_GetUserNameW(uint16_t *, uint32_t *);
+extern int f4_shim_GetComputerNameA(char *, uint32_t *);
+extern int f4_shim_GetVersionExA(void *);
+extern char *f4_shim_GetCommandLineA(void);
+extern uint32_t f4_shim_GetEnvironmentVariableA(const char *, char *, uint32_t);
+extern int f4_shim_SetCurrentDirectoryA(const char *);
+extern uint32_t f4_shim_GetTempPathA(uint32_t, char *);
+extern int f4_shim_SHCreateDirectoryExA(void *, const char *, void *);
+extern uint32_t f4_shim_timeGetTime(void);
+extern uint32_t f4_shim_timeBeginPeriod(uint32_t);
+extern uint32_t f4_shim_timeEndPeriod(uint32_t);
+extern uint32_t f4_shim_GetUserDefaultLCID(void);
+extern uint32_t f4_shim_GetACP(void);
+extern int f4_shim_GetLocaleInfoA(uint32_t, uint32_t, char *, int);
+
 #define SHIM(n) { #n, (void *)(uintptr_t)&f4_shim_##n }
 
 static const F4IatShimEntry kIatShims[] = {
-    SHIM(Sleep), SHIM(GetLastError), SHIM(SetLastError),
+    SHIM(Sleep), SHIM(SleepEx), SHIM(SwitchToThread), SHIM(GetLastError), SHIM(SetLastError),
     SHIM(GetCurrentThreadId), SHIM(GetCurrentThread), SHIM(GetCurrentProcess), SHIM(GetCurrentProcessId),
     SHIM(GetTickCount), SHIM(GetTickCount64), SHIM(QueryPerformanceCounter), SHIM(QueryPerformanceFrequency),
     SHIM(InitializeCriticalSection), SHIM(InitializeCriticalSectionAndSpinCount),
     SHIM(EnterCriticalSection), SHIM(TryEnterCriticalSection), SHIM(LeaveCriticalSection), SHIM(DeleteCriticalSection),
+    SHIM(InitializeSRWLock), SHIM(AcquireSRWLockExclusive), SHIM(TryAcquireSRWLockExclusive), SHIM(TryAcquireSRWLockShared),
     SHIM(TlsAlloc), SHIM(TlsGetValue), SHIM(TlsSetValue), SHIM(TlsFree),
-    SHIM(CreateEventA), SHIM(SetEvent), SHIM(ResetEvent),
-    SHIM(CreateSemaphoreA), SHIM(ReleaseSemaphore), SHIM(CreateMutexA), SHIM(ReleaseMutex),
+    SHIM(CreateEventA), SHIM(OpenEventA), SHIM(SetEvent), SHIM(ResetEvent),
+    SHIM(CreateSemaphoreA), SHIM(CreateSemaphoreW), SHIM(ReleaseSemaphore),
+    SHIM(CreateMutexA), SHIM(OpenMutexA), SHIM(ReleaseMutex),
     SHIM(WaitForSingleObject), SHIM(WaitForSingleObjectEx), SHIM(WaitForMultipleObjects), SHIM(CloseHandle),
     SHIM(VirtualAlloc), SHIM(VirtualFree), SHIM(VirtualProtect), SHIM(LocalAlloc), SHIM(LocalFree),
-    SHIM(CreateThread), SHIM(SetThreadPriority), SHIM(TerminateThread),
-    SHIM(LoadLibraryA), SHIM(GetProcAddress), SHIM(FreeLibrary), SHIM(OutputDebugStringA),
+    SHIM(GetProcessHeap), SHIM(HeapAlloc), SHIM(HeapFree),
+    SHIM(GlobalAlloc), SHIM(GlobalFree), SHIM(GlobalLock), SHIM(GlobalUnlock),
+    SHIM(CreateThread), SHIM(ResumeThread), SHIM(SuspendThread), SHIM(SetThreadPriority),
+    SHIM(SetThreadAffinityMask), SHIM(TerminateThread), SHIM(ExitThread), SHIM(ExitProcess),
+    SHIM(GetExitCodeThread), SHIM(GetThreadId),
+    SHIM(LoadLibraryA), SHIM(LoadLibraryExW), SHIM(GetProcAddress), SHIM(FreeLibrary),
+    SHIM(GetModuleHandleA), SHIM(GetModuleHandleW), SHIM(GetModuleFileNameA), SHIM(GetModuleFileNameW),
+    SHIM(OutputDebugStringA), SHIM(OutputDebugStringW), SHIM(IsDebuggerPresent), SHIM(DebugBreak),
+    SHIM(SetErrorMode), SHIM(EncodePointer), SHIM(DecodePointer), SHIM(RtlCaptureStackBackTrace),
     SHIM(GetSystemInfo), SHIM(GlobalMemoryStatusEx),
-    SHIM(CoInitializeEx), SHIM(CoUninitialize), SHIM(CoCreateInstance),
+    SHIM(CoInitialize), SHIM(CoInitializeEx), SHIM(CoUninitialize), SHIM(CoCreateInstance),
+    SHIM(CoCreateGuid), SHIM(CoTaskMemAlloc), SHIM(CoTaskMemFree),
     SHIM(CreateFileA), SHIM(CreateFileW), SHIM(ReadFile), SHIM(WriteFile),
-    SHIM(DeleteFileA), SHIM(CreateDirectoryA), SHIM(FindFirstFileA), SHIM(FindNextFileA), SHIM(FindClose),
-    SHIM(GetCurrentDirectoryA), SHIM(GetCurrentDirectoryW),
+    SHIM(DeleteFileA), SHIM(DeleteFileW), SHIM(CreateDirectoryA), SHIM(CreateDirectoryW),
+    SHIM(CopyFileA), SHIM(FlushFileBuffers), SHIM(SetEndOfFile),
+    SHIM(GetFileSize), SHIM(GetFileSizeEx), SHIM(SetFilePointer), SHIM(SetFilePointerEx),
+    SHIM(GetFileAttributesA), SHIM(GetFileAttributesW), SHIM(GetFileAttributesExA), SHIM(SetFileAttributesA),
+    SHIM(FindFirstFileA), SHIM(FindFirstFileW), SHIM(FindNextFileA), SHIM(FindNextFileW), SHIM(FindClose),
+    SHIM(GetCurrentDirectoryA), SHIM(GetCurrentDirectoryW), SHIM(GetSystemDirectoryA), SHIM(GetSystemDirectoryW),
+    SHIM(GetFullPathNameW), SHIM(SHGetFolderPathA),
+    SHIM(GetPrivateProfileStringA), SHIM(GetPrivateProfileIntA), SHIM(WritePrivateProfileStringA),
+    SHIM(RegOpenKeyExA), SHIM(RegCreateKeyExA), SHIM(RegQueryValueExA), SHIM(RegSetValueExA), SHIM(RegCloseKey),
+    SHIM(GetLocalTime), SHIM(GetSystemTimeAsFileTime), SHIM(GetTimeZoneInformation),
+    SHIM(FileTimeToLocalFileTime), SHIM(FileTimeToSystemTime), SHIM(SystemTimeToFileTime), SHIM(CompareFileTime),
     SHIM(MultiByteToWideChar), SHIM(WideCharToMultiByte),
+    SHIM(RegisterClassA), SHIM(UnregisterClassA), SHIM(CreateWindowExA), SHIM(DestroyWindow),
+    SHIM(DefWindowProcA), SHIM(ShowWindow), SHIM(SetForegroundWindow), SHIM(SetWindowPos), SHIM(SetWindowTextA),
+    SHIM(GetActiveWindow), SHIM(GetForegroundWindow), SHIM(FindWindowA), SHIM(IsIconic),
+    SHIM(GetSystemMetrics), SHIM(SetRect), SHIM(AdjustWindowRect), SHIM(GetClientRect), SHIM(GetWindowRect),
+    SHIM(ClientToScreen), SHIM(GetStockObject), SHIM(GetDC), SHIM(GetDeviceCaps),
+    SHIM(MessageBoxA), SHIM(MessageBoxW), SHIM(GetAsyncKeyState),
+    SHIM(RegisterRawInputDevices), SHIM(GetRawInputData),
     SHIM(PeekMessageA), SHIM(TranslateMessage), SHIM(DispatchMessageA),
     SHIM(ShowCursor), SHIM(GetCursorPos), SHIM(SetCursorPos), SHIM(ClipCursor), SHIM(GetClipCursor), SHIM(SetFocus),
     SHIM(WSAStartup), SHIM(WSACleanup), SHIM(WSAGetLastError), SHIM(closesocket), SHIM(htons),
-    SHIM(memcpy_s), SHIM(memmove_s), SHIM(strcpy_s), SHIM(strncpy_s), SHIM(strcat_s), SHIM(strtok_s),
-    SHIM(_stricmp), SHIM(_strnicmp), SHIM(_strlwr_s), SHIM(_strupr_s), SHIM(lstrlenA),
+    SHIM(memcpy_s), SHIM(memmove_s), SHIM(strcpy_s), SHIM(strncpy_s), SHIM(strcat_s), SHIM(strncat_s), SHIM(strtok_s),
+    SHIM(sprintf_s), SHIM(vsprintf_s), SHIM(_vsnprintf_s), SHIM(vsnprintf_s),
+    SHIM(sscanf_s), SHIM(fopen_s), SHIM(freopen_s), SHIM(bsearch_s),
+    SHIM(GetUserNameA), SHIM(GetUserNameW), SHIM(GetComputerNameA), SHIM(GetVersionExA),
+    SHIM(GetCommandLineA), SHIM(GetEnvironmentVariableA), SHIM(SetCurrentDirectoryA),
+    SHIM(GetTempPathA), SHIM(SHCreateDirectoryExA),
+    SHIM(timeGetTime), SHIM(timeBeginPeriod), SHIM(timeEndPeriod),
+    SHIM(GetUserDefaultLCID), SHIM(GetACP), SHIM(GetLocaleInfoA),
+    SHIM(_stricmp), SHIM(_strnicmp), SHIM(_strlwr_s), SHIM(_strupr_s), SHIM(lstrlenA), SHIM(lstrlenW), SHIM(lstrcmpA),
     SHIM(_finite), SHIM(_isnan), SHIM(_errno), SHIM(_access), SHIM(_aligned_malloc), SHIM(_aligned_free),
-    SHIM(_Xtime_get_ticks), SHIM(_wassert), SHIM(_splitpath_s),
+    SHIM(_Xtime_get_ticks), SHIM(_wassert), SHIM(_splitpath_s), SHIM(_time64),
+    SHIM(__crtGetShowWindowMode), SHIM(_amsg_exit), SHIM(_cexit), SHIM(_ismbblead),
+    SHIM(_IsNonwritableInCurrentImage), SHIM(_XcptFilter), SHIM(_initterm), SHIM(_initterm_e),
     SHIM(CreateDXGIFactory), SHIM(CreateDXGIFactory1),
     SHIM(D3D11CreateDevice), SHIM(D3D11CreateDeviceAndSwapChain),
     SHIM(SteamAPI_Init), SHIM(SteamAPI_Shutdown), SHIM(SteamAPI_RunCallbacks),
@@ -309,7 +484,7 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(BinkCopyToBufferRect), SHIM(BinkPause), SHIM(BinkShouldSkip),
     SHIM(BinkSetSoundTrack), SHIM(BinkSetVolume), SHIM(BinkOpenDirectSound), SHIM(BinkSetSoundSystem),
     SHIM(X3DAudioInitialize), SHIM(X3DAudioCalculate), SHIM(XAudio2Create),
-    SHIM(GFSDK_SSAO_CreateContext_D3D11),
+    SHIM(GFSDK_SSAO_CreateContext_D3D11), SHIM(NvAPI_Initialize), SHIM(NvAPI_Unload), SHIM(NvAPI_EnumPhysicalGPUs),
     SHIM(RaiseException), SHIM(_CxxThrowException), SHIM(__CxxFrameHandler3), SHIM(__C_specific_handler),
     SHIM(RtlLookupFunctionEntry), SHIM(RtlVirtualUnwind), SHIM(RtlUnwindEx), SHIM(SetUnhandledExceptionFilter),
     SHIM(_Xbad_function_call), SHIM(_Xlength_error), SHIM(_Xout_of_range),

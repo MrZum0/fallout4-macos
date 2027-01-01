@@ -1,3 +1,44 @@
 #pragma once
 #include <cstdint>
-namespace std { class mt19937 { uint32_t _state; public: mt19937(uint32_t s = 5489u) : _state(s) {} uint32_t operator()() { _state = _state * 1664525u + 1013904223u; return _state; } }; }
+namespace std {
+template <class UInt, size_t W, size_t N, size_t M, size_t R, UInt A, size_t U, size_t S, UInt B, size_t T, UInt C, size_t L>
+class mersenne_twister {
+    UInt _Ax[2 * N];
+    size_t _Idx;
+public:
+    mersenne_twister(UInt s = 5489u) : _Idx(N) {
+        _Ax[0] = s;
+        for (size_t i = 1; i < N; ++i) _Ax[i] = (UInt)(1812433253u * (_Ax[i - 1] ^ (_Ax[i - 1] >> (W - 2))) + i);
+    }
+    void _Refill_lower() {
+        UInt hi_mask = (~(UInt)0) << R;
+        UInt lo_mask = ~hi_mask;
+        for (size_t i = 0; i < N - M; ++i) {
+            UInt y = (_Ax[i + N] & hi_mask) | (_Ax[i + N + 1] & lo_mask);
+            _Ax[i] = _Ax[i + M + N] ^ (y >> 1) ^ ((y & 1) ? A : 0);
+        }
+        for (size_t i = N - M; i < N; ++i) {
+            UInt y = (_Ax[i + N] & hi_mask) | (_Ax[i + 1] & lo_mask);
+            _Ax[i] = _Ax[i + M - N] ^ (y >> 1) ^ ((y & 1) ? A : 0);
+        }
+        _Idx = 0;
+    }
+    void _Refill_upper() { _Refill_lower(); }
+    UInt operator()() {
+        if (_Idx >= N) _Refill_lower();
+        UInt x = _Ax[_Idx++];
+        x ^= (x >> U);
+        x ^= (x << S) & B;
+        x ^= (x << T) & C;
+        x ^= (x >> L);
+        return x;
+    }
+};
+template <class UInt, size_t W, size_t N, size_t M, size_t R, UInt A, size_t U, UInt D, size_t S, UInt B, size_t T, UInt C, size_t L, UInt F>
+class mersenne_twister_engine : public mersenne_twister<UInt, W, N, M, R, A, U, S, B, T, C, L> {
+public:
+    typedef UInt result_type;
+    mersenne_twister_engine(UInt s = 5489u) : mersenne_twister<UInt, W, N, M, R, A, U, S, B, T, C, L>(s) {}
+};
+typedef mersenne_twister<unsigned int, 32, 624, 397, 31, 2567483615u, 11, 7, 2636928640u, 15, 4022730752u, 18> mt19937;
+}

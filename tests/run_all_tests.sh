@@ -22,6 +22,7 @@ TMP_BIN="/tmp/macfo4_test_runtime"
     "$REPO_ROOT/runtime/src/f4_frame_pacing.c" \
     "$REPO_ROOT/runtime/src/f4_win32_kernel.c" \
     "$REPO_ROOT/runtime/src/f4_win32_fs.c" \
+    "$REPO_ROOT/runtime/src/f4_win32_user.c" \
     "$REPO_ROOT/runtime/src/f4_crt_shims.c" \
     "$REPO_ROOT/runtime/src/f4_steam.c" \
     "$REPO_ROOT/runtime/src/f4_xaudio2.c" \

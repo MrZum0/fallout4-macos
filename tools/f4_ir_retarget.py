@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 """LLVM IR retargeter: converts Clang `aarch64-pc-windows-msvc` LLVM IR (.ll)
 compiled from `momusdigital/f4_decomp` into Apple Silicon `arm64-apple-macos14.0`
-Mach-O object files (.o) while preserving exact MSVC LLP64 struct layout and vtable ABI.
+Mach-O object files (.o) while preserving exact MSVC LLP64 struct layout, vtable ABI,
+and a single shared contiguous PE `.rdata`/`.data`/`.bss` address space.
 
 Key transformations:
 1. Rewrites module `target triple` and `target datalayout` to `arm64-apple-macos14.0`.
 2. Strips Windows COFF-only IR attributes (`dllimport`, `dllexport`, `comdat(...)`,
    `dso_local` on extern declarations, `win64cc` / `x86_stdcallcc`, SEH personality).
-3. Maps MSVC decorated function definitions & data/import symbols to canonical
-   address-bound Mach-O link names (`f4fn_<addr>`, `f4dat_<addr>`, `f4_shim_<name>`)
-   using the exact address tables from `f4_decomp/build/units/*.json`.
-4. Invokes Apple Clang (`clang -target arm64-apple-macos14.0 -x ir -c`) to emit
-   native Apple Silicon ARM64 Mach-O machine code.
+3. Maps EVERY code symbol (`0x140001000..0x142c16fff`) — both `FUN_*` and named C++
+   symbols like `WinMain`, `BSGraphics::InitWindows`, `_initterm` — to canonical
+   `@f4fn_<addr>` so cross-unit calls link directly across all 27,045 units!
+4. Maps EVERY PE `.rdata`/`.data`/`.bss` symbol (`>= 0x142c17000`, `DAT_*`) and
+   `@__ImageBase` inside function bodies directly to live PE memory via:
+       %__f4_pe_base = load ptr, ptr @g_f4_pe_base, align 8
+       %__f4dat_<addr> = getelementptr inbounds i8, ptr %__f4_pe_base, i64 <rva>
+   (hoisting any wrapping LLVM ConstantExprs into the entry block) so all 27,045 units
+   share the exact contiguous `Fallout4.exe` PE memory image with zero truncation!
+5. Routes Win32/D3D11/Steam/Bink2/XAudio2/CRT imports to `@f4_shim_<name>`, macOS
+   `libSystem` C functions directly, or `@f4_winimp_<name>` auto-traced stubs.
 """
 from __future__ import annotations
 import argparse
@@ -25,6 +32,13 @@ from pathlib import Path
 MACOS_TRIPLE = 'arm64-apple-macos14.0'
 MACOS_DATALAYOUT = 'e-m:o-i64:64-i128:128-n32:64-S128'
 
+# Exact Fallout 4 PC 1.10.163 PE layout verified across all 269,826 functions:
+# .text functions: 0x140001060 .. 0x142c12c10 (< 0x142c17000)
+# .rdata / IAT / .data / .bss: >= 0x142c17000
+F4_PE_IMAGE_BASE = 0x140000000
+F4_PE_CODE_START = 0x140001000
+F4_PE_DATA_START = 0x142c17000
+
 RE_TRIPLE = re.compile(r'^target triple = "[^"]*"', re.M)
 RE_DATALAYOUT = re.compile(r'^target datalayout = "[^"]*"', re.M)
 RE_COMDAT_DEF = re.compile(r'^\$[^\s=]+\s*=\s*comdat\s+\w+.*$', re.M)
@@ -34,29 +48,57 @@ RE_DSO_LOCAL_DECL = re.compile(r'^((?:declare|@[^\s=]+\s*=\s*external(?:\s+threa
 RE_PERSONALITY = re.compile(r'\s+personality\s+ptr\s+@__CxxFrameHandler3')
 RE_INVOKE_CLEANUP = re.compile(r'\b(?:x86_stdcallcc|x86_fastcallcc|x86_thiscallcc|win64cc)\s+')
 RE_WIN_FLAGS = re.compile(r'^!llvm\.linker\.options\s*=.*$', re.M)
-RE_DEFINED_FN = re.compile(r'^define\b[^@]*@("[^"]+"|[^\s(]+)\s*\(', re.M)
-RE_SYM_OR_CSTR = re.compile(r'c"(?:[^"\\]|\\.)*"|@("[^"]+"|[A-Za-z0-9_$.?@]+)')
+RE_GLOBAL_CTORS = re.compile(r'^@llvm\.global_(?:ctors|dtors)\s*=.*$', re.M)
+RE_SYM_OR_CSTR = re.compile(r'\bc"(?:[^"\\\n]|\\.)*"|@("[^"\n]+"|[A-Za-z0-9_$.?@]+)')
+RE_PE_DATA_REF = re.compile(r'@(f4dat_[0-9a-fA-F]+|__ImageBase)\b')
+RE_CONSTEXPR_HEAD = re.compile(
+    r'\b(getelementptr(?:\s+inbounds)?(?:\s+nuw)?(?:\s+nsw)?|ptrtoint|inttoptr|bitcast|addrspacecast)\s*\('
+)
 
-# Windows CRT/Win32 imports routed to our native macOS shim layer
+# Windows CRT/Win32/D3D11/Steam/Bink2/XAudio2 imports routed to our native macOS shim layer
 SHIM_PREFIX_FUNCS = {
-    'Sleep', 'GetLastError', 'SetLastError', 'GetCurrentThreadId', 'GetCurrentThread',
+    'Sleep', 'SleepEx', 'SwitchToThread',
+    'GetLastError', 'SetLastError', 'GetCurrentThreadId', 'GetCurrentThread',
     'GetCurrentProcess', 'GetCurrentProcessId', 'GetTickCount', 'GetTickCount64',
     'QueryPerformanceCounter', 'QueryPerformanceFrequency',
     'InitializeCriticalSection', 'InitializeCriticalSectionAndSpinCount',
     'EnterCriticalSection', 'TryEnterCriticalSection', 'LeaveCriticalSection',
-    'DeleteCriticalSection', 'TlsAlloc', 'TlsGetValue', 'TlsSetValue', 'TlsFree',
-    'CreateEventA', 'SetEvent', 'ResetEvent', 'CreateSemaphoreA', 'ReleaseSemaphore',
-    'CreateMutexA', 'ReleaseMutex', 'WaitForSingleObject', 'WaitForSingleObjectEx',
-    'WaitForMultipleObjects', 'CloseHandle', 'VirtualAlloc', 'VirtualFree', 'VirtualProtect',
-    'CreateFileA', 'CreateFileW', 'ReadFile', 'WriteFile', 'DeleteFileA', 'CreateDirectoryA',
-    'FindFirstFileA', 'FindNextFileA', 'FindClose', 'LoadLibraryA', 'GetProcAddress',
-    'FreeLibrary', 'OutputDebugStringA', 'MultiByteToWideChar', 'WideCharToMultiByte',
-    'GetSystemInfo', 'GlobalMemoryStatusEx', 'CreateThread', 'SetThreadPriority',
-    'TerminateThread', 'LocalAlloc', 'LocalFree', 'lstrlenA',
+    'DeleteCriticalSection', 'InitializeSRWLock', 'AcquireSRWLockExclusive',
+    'TryAcquireSRWLockExclusive', 'TryAcquireSRWLockShared',
+    'TlsAlloc', 'TlsGetValue', 'TlsSetValue', 'TlsFree',
+    'CreateEventA', 'OpenEventA', 'SetEvent', 'ResetEvent',
+    'CreateSemaphoreA', 'CreateSemaphoreW', 'ReleaseSemaphore',
+    'CreateMutexA', 'OpenMutexA', 'ReleaseMutex',
+    'WaitForSingleObject', 'WaitForSingleObjectEx', 'WaitForMultipleObjects', 'CloseHandle',
+    'VirtualAlloc', 'VirtualFree', 'VirtualProtect',
+    'GetProcessHeap', 'HeapAlloc', 'HeapFree', 'GlobalAlloc', 'GlobalFree', 'GlobalLock', 'GlobalUnlock',
+    'CreateFileA', 'CreateFileW', 'ReadFile', 'WriteFile', 'DeleteFileA', 'DeleteFileW',
+    'CreateDirectoryA', 'CreateDirectoryW', 'CopyFileA', 'FlushFileBuffers', 'SetEndOfFile',
+    'SetFilePointer', 'SetFilePointerEx', 'GetFileSize', 'GetFileSizeEx',
+    'GetFileAttributesA', 'GetFileAttributesExA', 'GetFileAttributesW', 'SetFileAttributesA',
+    'FindFirstFileA', 'FindFirstFileW', 'FindNextFileA', 'FindNextFileW', 'FindClose',
+    'LoadLibraryA', 'LoadLibraryExW', 'GetProcAddress', 'FreeLibrary',
+    'GetModuleHandleA', 'GetModuleHandleW', 'GetModuleFileNameA', 'GetModuleFileNameW',
+    'OutputDebugStringA', 'OutputDebugStringW', 'MultiByteToWideChar', 'WideCharToMultiByte',
+    'GetSystemInfo', 'GlobalMemoryStatusEx', 'CreateThread', 'ResumeThread', 'SuspendThread',
+    'SetThreadPriority', 'SetThreadAffinityMask', 'TerminateThread', 'ExitThread', 'ExitProcess',
+    'GetExitCodeThread', 'GetThreadId', 'LocalAlloc', 'LocalFree', 'lstrlenA', 'lstrlenW', 'lstrcmpA',
+    'RegisterClassA', 'UnregisterClassA', 'CreateWindowExA', 'DestroyWindow', 'DefWindowProcA',
+    'ShowWindow', 'SetForegroundWindow', 'SetFocus', 'SetWindowPos', 'SetWindowTextA',
+    'GetStockObject', 'GetSystemMetrics', 'SetRect', 'AdjustWindowRect', 'GetClientRect', 'GetWindowRect',
+    'ClientToScreen', 'GetActiveWindow', 'GetForegroundWindow', 'FindWindowA', 'IsIconic',
+    'GetDC', 'GetDeviceCaps', 'MessageBoxA', 'MessageBoxW',
     'PeekMessageA', 'TranslateMessage', 'DispatchMessageA', 'ShowCursor',
-    'GetCursorPos', 'SetCursorPos', 'ClipCursor', 'GetClipCursor', 'SetFocus',
-    'GetCurrentDirectoryA', 'GetCurrentDirectoryW',
-    'CoInitializeEx', 'CoUninitialize', 'CoCreateInstance',
+    'GetCursorPos', 'SetCursorPos', 'ClipCursor', 'GetClipCursor', 'GetAsyncKeyState',
+    'RegisterRawInputDevices', 'GetRawInputData',
+    'GetCurrentDirectoryA', 'GetCurrentDirectoryW', 'GetSystemDirectoryA', 'GetSystemDirectoryW',
+    'GetFullPathNameW', 'SHGetFolderPathA', 'GetPrivateProfileIntA', 'GetPrivateProfileStringA',
+    'WritePrivateProfileStringA', 'GetLocalTime', 'GetSystemTimeAsFileTime', 'GetTimeZoneInformation',
+    'FileTimeToLocalFileTime', 'FileTimeToSystemTime', 'SystemTimeToFileTime', 'CompareFileTime',
+    'SetErrorMode', 'IsDebuggerPresent', 'DebugBreak', 'EncodePointer', 'DecodePointer',
+    'RegOpenKeyExA', 'RegCreateKeyExA', 'RegQueryValueExA', 'RegSetValueExA', 'RegCloseKey',
+    'CoInitialize', 'CoInitializeEx', 'CoUninitialize', 'CoCreateInstance', 'CoCreateGuid',
+    'CoTaskMemAlloc', 'CoTaskMemFree',
     'D3D11CreateDevice', 'D3D11CreateDeviceAndSwapChain',
     'CreateDXGIFactory', 'CreateDXGIFactory1',
     'SteamAPI_Init', 'SteamAPI_Shutdown', 'SteamAPI_RunCallbacks',
@@ -66,16 +108,43 @@ SHIM_PREFIX_FUNCS = {
     'BinkOpen', 'BinkClose', 'BinkDoFrame', 'BinkNextFrame', 'BinkWait',
     'BinkCopyToBufferRect', 'BinkPause', 'BinkShouldSkip', 'BinkSetSoundTrack',
     'BinkSetVolume', 'BinkOpenDirectSound', 'BinkSetSoundSystem',
-    'X3DAudioInitialize', 'X3DAudioCalculate',
-    'GFSDK_SSAO_CreateContext_D3D11',
-    'memcpy_s', 'memmove_s', 'strcpy_s', 'strncpy_s', 'strcat_s', 'strtok_s',
+    'X3DAudioInitialize', 'X3DAudioCalculate', 'XAudio2Create',
+    'GFSDK_SSAO_CreateContext_D3D11', 'NvAPI_Initialize', 'NvAPI_Unload', 'NvAPI_EnumPhysicalGPUs',
+    'WSAStartup', 'WSACleanup', 'WSAGetLastError', 'closesocket', 'htons',
+    'memcpy_s', 'memmove_s', 'strcpy_s', 'strncpy_s', 'strcat_s', 'strncat_s', 'strtok_s',
+    'sprintf_s', 'vsprintf_s', '_vsnprintf_s', 'vsnprintf_s', 'sscanf_s', 'fopen_s', 'freopen_s', 'bsearch_s',
+    'GetUserNameA', 'GetUserNameW', 'GetComputerNameA', 'GetVersionExA', 'GetCommandLineA',
+    'GetEnvironmentVariableA', 'SetCurrentDirectoryA', 'GetTempPathA', 'SHCreateDirectoryExA',
+    'timeGetTime', 'timeBeginPeriod', 'timeEndPeriod', 'GetUserDefaultLCID', 'GetACP', 'GetLocaleInfoA',
     '_stricmp', '_strnicmp', '_strlwr_s', '_strupr_s', '_wassert', '_errno',
     '_finite', '_isnan', '_aligned_malloc', '_aligned_free', '_splitpath_s',
-    '_Xtime_get_ticks', '_access',
+    '_Xtime_get_ticks', '_access', '_ismbblead', '_cexit', '_amsg_exit', '_acmdln', '_time64',
+    '__crtGetShowWindowMode', '_initterm', '_initterm_e', '_IsNonwritableInCurrentImage', '_XcptFilter',
     'RaiseException', '_CxxThrowException', '__CxxFrameHandler3', '__C_specific_handler',
-    'RtlLookupFunctionEntry', 'RtlVirtualUnwind', 'RtlUnwindEx', 'SetUnhandledExceptionFilter',
+    'RtlLookupFunctionEntry', 'RtlVirtualUnwind', 'RtlUnwindEx', 'RtlCaptureStackBackTrace',
+    'SetUnhandledExceptionFilter',
     '_Xbad_function_call', '_Xlength_error', '_Xout_of_range',
     '_Xinvalid_argument', '_Xoverflow_error', '_Xruntime_error',
+}
+
+# Standard C library functions directly available in macOS libSystem with compatible ABI
+LIBC_DIRECT_FUNCS = {
+    'abort', 'abs', 'atof', 'atoi', 'atol', 'atoll', 'bsearch', 'clearerr', 'clock', 'div', 'exit', '_exit',
+    'fclose', 'feof', 'ferror', 'fflush', 'fgetc', 'fgetpos', 'fgets', 'floorf', 'fopen',
+    'fprintf', 'fputc', 'fread', 'free', 'frexp', 'fseek', 'fsetpos', 'ftell', 'fwrite',
+    'isalnum', 'isalpha', 'isblank', 'iscntrl', 'isdigit', 'isgraph', 'islower', 'isprint',
+    'ispunct', 'isspace', 'isupper', 'isxdigit', 'tolower', 'toupper', 'towlower', 'towupper',
+    'labs', 'ldexp', 'ldiv', 'llabs', 'localeconv', 'longjmp', 'malloc', 'mbstowcs', 'memchr',
+    'memcpy', 'memmove', 'memset', 'modf', 'modff', 'printf', 'qsort', 'rand', 'rename',
+    'setlocale', 'setvbuf', 'sprintf', 'snprintf', 'vsprintf', 'vsnprintf', 'srand', 'sscanf',
+    'strchr', 'strcmp', 'strcoll', 'strcpy', 'strlen', 'strncmp', 'strncpy', 'strrchr', 'strstr',
+    'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul', 'strtoull',
+    'wcslen', 'wcscmp', 'wcsncmp', 'wcscpy', 'wcsncpy', 'wcschr', 'wcsrchr', 'wcsstr',
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sqrt', 'pow', 'exp', 'log', 'log10',
+    'ceil', 'floor', 'fmod', 'fabs', 'sinf', 'cosf', 'tanf', 'sqrtf', 'powf', 'expf', 'logf',
+    'ceilf', 'fabsf', 'fmodf', 'accept', 'bind', 'connect', 'gethostbyname', 'inet_addr',
+    'inet_ntoa', 'listen', 'ntohl', 'ntohs', 'recv', 'recvfrom', 'select', 'send', 'sendto',
+    'setsockopt', 'shutdown', 'socket',
 }
 
 MANGLED_SHIM_MAP = {
@@ -101,7 +170,9 @@ def sanitize_macho_ident(name: str) -> str:
 def build_symbol_rewrite_map(unit: dict) -> tuple[dict[str, str], list[tuple[str, str]]]:
     """Maps MSVC mangled names in a unit to address-bound Mach-O symbols.
 
-    Returns (rewrite_map, exported_funcs[(hex_addr, macho_sym)]).
+    Code symbols (< 0x142c17000) ALWAYS map to `f4fn_<addr>` so cross-unit calls
+    link across the full 27,045-unit tree. PE data symbols (>= 0x142c17000) map to
+    `f4dat_<addr>` and are rewritten inside functions to live `g_f4_pe_base + rva`!
     """
     rewrite: dict[str, str] = {}
     exported: list[tuple[str, str]] = []
@@ -111,6 +182,9 @@ def build_symbol_rewrite_map(unit: dict) -> tuple[dict[str, str], list[tuple[str
         sym = fn['symbol']
         target = f'f4fn_{addr}'
         rewrite[sym] = target
+        if '?A0x' in sym:
+            anon_sym = re.sub(r'@\?A0x[0-9a-fA-F]*@', '@__f4_anon_compat_@', sym)
+            rewrite[anon_sym] = target
         exported.append((f'0x{addr}', target))
 
     for sym, addr_val in unit.get('symbols', {}).items():
@@ -121,22 +195,192 @@ def build_symbol_rewrite_map(unit: dict) -> tuple[dict[str, str], list[tuple[str
         if not isinstance(addr_val, str) or not addr_val:
             continue
         addr = addr_val.lower().removeprefix('0x')
+        try:
+            va = int(addr, 16)
+        except ValueError:
+            va = 0
+
         if sym.startswith('__imp_'):
             base = sym[6:]
             if base in SHIM_PREFIX_FUNCS:
                 rewrite[sym] = f'f4_shim_{base}'
                 rewrite[base] = f'f4_shim_{base}'
+            elif base in LIBC_DIRECT_FUNCS:
+                rewrite[sym] = base
+                rewrite[base] = base
+            elif base in MANGLED_SHIM_MAP:
+                rewrite[sym] = MANGLED_SHIM_MAP[base]
+                rewrite[base] = MANGLED_SHIM_MAP[base]
             else:
-                rewrite[sym] = f'f4imp_{addr}'
-        elif sym.startswith('?DAT_') or sym.startswith('DAT_'):
+                # Direct dllimport call to an unshimmed Win32/CRT function -> auto-traced stub
+                # (while raw __imp_ slot reads still point at live PE IAT memory!)
+                rewrite[sym] = f'f4dat_{addr}'
+                if base and base not in rewrite:
+                    rewrite[base] = f'f4_winimp_{sanitize_macho_ident(base)[:96]}'
+        elif F4_PE_CODE_START <= va < F4_PE_DATA_START:
+            # Every address in .text (0x140001000..0x142c16fff) is an executable function
+            # (even when f4_decomp refers to a function callback address as `extern char DAT_140d...`).
+            rewrite[sym] = f'f4fn_{addr}'
+            if '?A0x' in sym:
+                rewrite[re.sub(r'@\?A0x[0-9a-fA-F]*@', '@__f4_anon_compat_@', sym)] = f'f4fn_{addr}'
+        elif sym.startswith('?DAT_') or sym.startswith('DAT_') or va >= F4_PE_DATA_START:
             rewrite[sym] = f'f4dat_{addr}'
         elif sym.startswith('?FUN_') or sym.startswith('FUN_'):
             rewrite[sym] = f'f4fn_{addr}'
         else:
-            # Cross-unit C++ symbol or vtable/data reference bound by original address
-            rewrite[sym] = f'f4sym_{addr}'
+            rewrite[sym] = f'f4dat_{addr}'
 
     return rewrite, exported
+
+
+def _find_matching_paren(s: str, open_idx: int) -> int:
+    depth = 0
+    in_str = False
+    i = open_idx
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == '"' and (i == 0 or s[i - 1] != '\\'):
+            in_str = not in_str
+        elif not in_str:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return -1
+
+
+def _hoist_pe_constexprs(body: str, sym_to_reg: dict[str, str], ce_insts: list[str]) -> str:
+    """Hoist any LLVM ConstantExpr (getelementptr/ptrtoint/bitcast/...) referencing a
+    PE data register `%__f4dat_*` / `%__f4_pe_base` into entry-block SSA instructions."""
+    counter = 0
+    for _ in range(12):
+        changed = False
+        pos = 0
+        while True:
+            m = RE_CONSTEXPR_HEAD.search(body, pos)
+            if not m:
+                break
+            op_full = m.group(1)
+            open_p = m.end() - 1
+            close_p = _find_matching_paren(body, open_p)
+            if close_p < 0:
+                pos = m.end()
+                continue
+            inner = body[open_p + 1:close_p]
+            # Only hoist if this expression directly contains a PE data ref (or previously hoisted %__f4ce_)
+            # AND does NOT contain another unhoisted nested ConstantExpr referencing PE data.
+            if ('@f4dat_' in inner or '@__ImageBase' in inner or '%__f4ce_' in inner):
+                # Check if any referenced @f4dat_ in inner is actually in sym_to_reg (not skipped TLS)
+                has_rewritable = ('%__f4ce_' in inner) or any(rm.group(1) in sym_to_reg for rm in RE_PE_DATA_REF.finditer(inner))
+                if not has_rewritable:
+                    pos = m.end()
+                    continue
+                nested = RE_CONSTEXPR_HEAD.search(inner)
+                if nested:
+                    pos = open_p + 1 + nested.start()
+                    continue
+                inst_inner = RE_PE_DATA_REF.sub(lambda rm: sym_to_reg.get(rm.group(1), rm.group(0)), inner)
+                reg = f'%__f4ce_{counter}'
+                counter += 1
+                ce_insts.append(f'  {reg} = {op_full} {inst_inner}')
+                body = body[:m.start()] + reg + body[close_p + 1:]
+                changed = True
+                pos = m.start() + len(reg)
+                continue
+            pos = m.end()
+        if not changed:
+            break
+    return body
+
+
+def _rewrite_pe_data_in_function(fn_block: str, skip_syms: set[str]) -> tuple[str, bool]:
+    """Rewrite all non-TLS @f4dat_<hex> and @__ImageBase uses inside one LLVM `define ... { ... }`
+    function body to direct `g_f4_pe_base + rva` pointers computed in the entry block."""
+    refs = [s for s in dict.fromkeys(m.group(1) for m in RE_PE_DATA_REF.finditer(fn_block)) if s not in skip_syms]
+    if not refs:
+        return fn_block, False
+    ref_set = set(refs)
+    def repl_ref(rm: re.Match) -> str:
+        s = rm.group(1)
+        return sym_to_reg[s] if s in ref_set else rm.group(0)
+
+    brace_idx = fn_block.find('{')
+    if brace_idx < 0:
+        return fn_block, False
+    header = fn_block[:brace_idx + 1]
+    body = fn_block[brace_idx + 1:]
+
+    sym_to_reg: dict[str, str] = {}
+    prologue: list[str] = ['  %__f4_pe_base = load ptr, ptr @g_f4_pe_base, align 8']
+    for sym in refs:
+        if sym == '__ImageBase':
+            sym_to_reg[sym] = '%__f4_pe_base'
+        else:
+            rva = int(sym[6:], 16) - F4_PE_IMAGE_BASE
+            reg = f'%__{sym}'
+            sym_to_reg[sym] = reg
+            if rva == 0:
+                sym_to_reg[sym] = '%__f4_pe_base'
+            else:
+                prologue.append(f'  {reg} = getelementptr inbounds i8, ptr %__f4_pe_base, i64 {rva}')
+
+    ce_insts: list[str] = []
+    body = _hoist_pe_constexprs(body, sym_to_reg, ce_insts)
+    body = RE_PE_DATA_REF.sub(repl_ref, body)
+
+    # Insert prologue right after any explicit entry block label and leading static `alloca`s
+    # so LLVM keeps all static allocas in the entry block prologue.
+    body_lines = body.splitlines(keepends=True)
+    ins_idx = 0
+    if ins_idx < len(body_lines) and body_lines[ins_idx].strip() == '':
+        ins_idx += 1
+    if ins_idx < len(body_lines) and re.match(r'^[A-Za-z0-9_.$"-]+:\s*(;.*)?$', body_lines[ins_idx].strip()):
+        ins_idx += 1
+    while ins_idx < len(body_lines):
+        st = body_lines[ins_idx].strip()
+        if re.match(r'^%[^\s=]+\s*=\s*alloca\b', st):
+            ins_idx += 1
+        else:
+            break
+
+    injected = ''.join(line + '\n' for line in (prologue + ce_insts))
+    new_body = ''.join(body_lines[:ins_idx]) + injected + ''.join(body_lines[ins_idx:])
+    return header + new_body, True
+
+
+def _rewrite_all_functions_pe_data(text: str) -> tuple[str, bool]:
+    """Scan module text and apply direct PE addressing to every `define ... { ... }` block,
+    skipping LLVM `thread_local` globals (which require a GlobalValue for llvm.threadlocal.address)."""
+    tls_syms = set(re.findall(r'^@([A-Za-z0-9_$.]+)\s*=.*\bthread_local\b', text, re.M))
+    tls_syms.update(re.findall(r'llvm\.threadlocal\.address\.p0\(\s*ptr\s+@([A-Za-z0-9_$.]+)\s*\)', text))
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    used_pe_base = False
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        if ln.startswith('define '):
+            buf = [ln]
+            i += 1
+            while i < n:
+                buf.append(lines[i])
+                if lines[i].rstrip() == '}':
+                    i += 1
+                    break
+                i += 1
+            fn_text, used = _rewrite_pe_data_in_function(''.join(buf), tls_syms)
+            if used:
+                used_pe_base = True
+            out.append(fn_text)
+        else:
+            out.append(ln)
+            i += 1
+    return ''.join(out), used_pe_base
 
 
 def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple[str, str]]]:
@@ -150,15 +394,15 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
     text = RE_PERSONALITY.sub('', text)
     text = RE_INVOKE_CLEANUP.sub('', text)
     text = RE_WIN_FLAGS.sub('', text)
+    # Strip Clang-synthesized Mach-O static ctors/dtors from f4_decomp TUs so dyld never
+    # executes game code before main()/f4_pe_load_image() initializes g_f4_pe_base;
+    # real Fallout 4 static ctors run cleanly via _initterm() inside __tmainCRTStartup!
+    text = RE_GLOBAL_CTORS.sub('', text)
 
-    # Also ensure every unmapped direct Win32/CRT shim call routes to f4_shim_<name>
     rewrite: dict[str, str] = {}
     exported: list[tuple[str, str]] = []
     if unit is not None:
         rewrite, exported = build_symbol_rewrite_map(unit)
-
-    # Collect actually-defined functions in this IR module so we know which exported ones exist
-    defined_raw = {strip_quotes(m.group(1)) for m in RE_DEFINED_FN.finditer(text)}
 
     # Rewrite quoted/unquoted MSVC symbols while preserving c"..." string literals verbatim
     def repl_sym(match: re.Match) -> str:
@@ -166,7 +410,7 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
         if raw_tok is None:
             return match.group(0)
         clean = strip_quotes(raw_tok)
-        if clean.startswith('llvm.') or clean.startswith('f4_'):
+        if clean.startswith('llvm.') or clean.startswith('f4_') or clean == 'g_f4_pe_base':
             return match.group(0)
         if clean in rewrite:
             return '@' + rewrite[clean]
@@ -174,21 +418,43 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
             return '@' + MANGLED_SHIM_MAP[clean]
         if clean in SHIM_PREFIX_FUNCS:
             return '@f4_shim_' + clean
-        # Strip leading MSVC C++ mangling '?' if not in rewrite map so Mach-O assembler accepts it
+        if clean in LIBC_DIRECT_FUNCS:
+            return '@' + clean
         if clean.startswith('?') or '@' in clean:
-            m_fun = re.search(r'(?:^|\?)FUN_(1[0-9a-fA-F]{8})@', clean)
+            # Match ONLY top-level FUN_/DAT_ symbols — NEVER local static variables
+            # inside a function (e.g. `?startColumn@?1??FUN_140b49d10@...`)!
+            m_fun = re.match(r'^\??FUN_(1[0-9a-fA-F]{8})@', clean)
             if m_fun:
                 return '@f4fn_' + m_fun.group(1).lower()
-            m_dat = re.search(r'(?:^|\?)DAT_(1[0-9a-fA-F]{8})@', clean)
+            m_dat = re.match(r'^\??DAT_(1[0-9a-fA-F]{8})@', clean)
             if m_dat:
-                return '@f4dat_' + m_dat.group(1).lower()
+                h = m_dat.group(1).lower()
+                return ('@f4fn_' if (F4_PE_CODE_START <= int(h, 16) < F4_PE_DATA_START) else '@f4dat_') + h
             return '@f4mangled_' + sanitize_macho_ident(clean)[:120]
+        # Handle unmangled `extern "C"` Fallout 4 address symbols (e.g. `DAT_146a8c9c0`, `g_146a8cb20`, `FUN_140d35930`)
+        m_c_fun = re.match(r'^FUN_(1[0-9a-fA-F]{8})$', clean)
+        if m_c_fun:
+            return '@f4fn_' + m_c_fun.group(1).lower()
+        m_c_dat = re.match(r'^(?:DAT|g)_(1[0-9a-fA-F]{8})$', clean)
+        if m_c_dat:
+            h = m_c_dat.group(1).lower()
+            return ('@f4fn_' if (F4_PE_CODE_START <= int(h, 16) < F4_PE_DATA_START) else '@f4dat_') + h
         return match.group(0)
 
     text = RE_SYM_OR_CSTR.sub(repl_sym, text)
 
-    # Deduplicate external global & function declarations created when multiple f4m_<addr>
-    # namespaces inside one staging TU reference the same address-bound f4dat_*/f4fn_* symbol.
+    # Also preserve any `thread_local` global's Mach-O TLS naming prefix (`f4tls_<addr>`) so
+    # `f4_link_table.py` emits `_Thread_local` definitions that match Mach-O TLV relocations!
+    tls_raw_syms = set(re.findall(r'^@(f4dat_[0-9a-fA-F]+)\s*=.*\bthread_local\b', text, re.M))
+    tls_raw_syms.update(re.findall(r'llvm\.threadlocal\.address\.p0\(\s*ptr\s+@(f4dat_[0-9a-fA-F]+)\s*\)', text))
+    for ts in tls_raw_syms:
+        tls_name = 'f4tls_' + ts[len('f4dat_'):]
+        text = re.sub(rf'@{re.escape(ts)}\b', '@' + tls_name, text)
+
+    # Rewrite all non-TLS @f4dat_<hex> and @__ImageBase accesses inside function bodies to live PE memory!
+    text, used_pe_base = _rewrite_all_functions_pe_data(text)
+
+    # Deduplicate external global & function declarations and soften internal helper linkage
     defined_syms: set[str] = set()
     for line in text.splitlines():
         m_fn = re.match(r'^define\b[^@]*@([A-Za-z0-9_$.]+)\s*\(', line)
@@ -199,14 +465,30 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
         if m_g and not m_g.group(2).lstrip().startswith('external'):
             defined_syms.add(m_g.group(1))
 
+    # Count remaining uses of @f4dat_* / @__ImageBase outside their own external declarations
+    body_non_decl_lines = [
+        ln for ln in text.splitlines()
+        if not re.match(r'^@(f4dat_[0-9a-fA-F]+|__ImageBase)\s*=\s*external\b', ln)
+    ]
+    still_referenced_pe = set(m.group(1) for m in RE_PE_DATA_REF.finditer('\n'.join(body_non_decl_lines)))
+
     seen_ext_globals: set[str] = set()
     seen_def_globals: set[str] = set()
     seen_declares: set[str] = set()
+    seen_def_fns: set[str] = set()
     out_lines: list[str] = []
-    for line in text.splitlines():
+    lines_all = text.splitlines()
+    li = 0
+    ln_total = len(lines_all)
+    while li < ln_total:
+        line = lines_all[li]
+        li += 1
         m_glob = re.match(r'^@([A-Za-z0-9_$.]+)\s*=\s*external\b', line)
         if m_glob:
             name = m_glob.group(1)
+            # Drop unused @f4dat_* / @__ImageBase external decls now replaced by @g_f4_pe_base + rva
+            if (name.startswith('f4dat_') or name == '__ImageBase') and name not in still_referenced_pe:
+                continue
             if name in defined_syms or name in seen_ext_globals:
                 continue
             seen_ext_globals.add(name)
@@ -218,8 +500,6 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
                 if name in seen_def_globals:
                     continue
                 seen_def_globals.add(name)
-                # Ensure non-exported vtable/RTTI/helper globals & aliases emitted per-block
-                # never collide as duplicate strong symbols across split blocks or TUs.
                 if not name.startswith('f4fn_') and not rhs.lstrip().startswith(('internal ', 'private ', 'linkonce_odr ', 'weak_odr ', 'weak ', 'common ')):
                     if ' alias ' in rhs:
                         line = f'@{name} = internal {rhs}'
@@ -233,21 +513,38 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
                         continue
                     seen_declares.add(name)
                 else:
-                    m_deffn = re.match(r'^define\s+(?!internal\b|private\b|linkonce_odr\b|weak_odr\b)(.+?)@([A-Za-z0-9_$.]+)\s*\(', line)
-                    if m_deffn and not m_deffn.group(2).startswith('f4fn_'):
-                        line = 'define linkonce_odr ' + line[len('define '):]
+                    m_anyfn = re.match(r'^define\b[^@]*@([A-Za-z0-9_$.]+)\s*\(', line)
+                    if m_anyfn:
+                        fn_name = m_anyfn.group(1)
+                        if fn_name in seen_def_fns or fn_name in seen_def_globals:
+                            # Skip duplicate COMDAT function body inside the same TU
+                            while li < ln_total and lines_all[li].rstrip() != '}':
+                                li += 1
+                            if li < ln_total:
+                                li += 1
+                            continue
+                        seen_def_fns.add(fn_name)
+                        # Exported f4fn_* functions MUST have external weak_odr linkage (even if
+                        # authored inside an anonymous `namespace { ... }` in f4_decomp!) so cross-unit
+                        # calls and PE .reloc vtable patching always resolve to native ARM64 code!
+                        if fn_name.startswith('f4fn_'):
+                            line = re.sub(r'^define\s+(?:internal|private|linkonce_odr|weak_odr|weak)\s+', 'define ', line)
+                            line = 'define weak_odr ' + line[len('define '):]
+                        elif not re.match(r'^define\s+(?:internal|private|linkonce_odr|weak_odr)\b', line):
+                            line = 'define linkonce_odr ' + line[len('define '):]
         out_lines.append(line)
 
-    # Ensure @__ImageBase and any referenced f4dat_*/f4imp_*/f4sym_* globals are declared
     text = '\n'.join(out_lines) + '\n'
     missing_ext: list[str] = []
-    if '@__ImageBase' in text and '__ImageBase' not in defined_syms and '__ImageBase' not in seen_ext_globals:
+    if used_pe_base and 'g_f4_pe_base' not in seen_ext_globals:
+        missing_ext.append('@g_f4_pe_base = external global ptr, align 8')
+    if '__ImageBase' in still_referenced_pe and '__ImageBase' not in defined_syms and '__ImageBase' not in seen_ext_globals:
         missing_ext.append('@__ImageBase = external global i8')
-    for m_ref in re.finditer(r'@(f4dat_[0-9a-fA-F]+|f4imp_[0-9a-fA-F]+|f4sym_[0-9a-fA-F]+)\b', text):
-        sym = m_ref.group(1)
-        if sym not in defined_syms and sym not in seen_ext_globals and sym not in seen_declares:
+    for sym in sorted(still_referenced_pe):
+        if sym != '__ImageBase' and sym not in defined_syms and sym not in seen_ext_globals and sym not in seen_declares:
             seen_ext_globals.add(sym)
             missing_ext.append(f'@{sym} = external global i8')
+
     if missing_ext:
         decls_block = '\n'.join(missing_ext) + '\n'
         m_triple = RE_TRIPLE.search(text)
@@ -260,7 +557,6 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
         else:
             text = decls_block + text
 
-    # Filter exported list to functions actually materialized in this IR unit
     present_exports: list[tuple[str, str]] = []
     for addr, macho_sym in exported:
         if macho_sym in defined_syms:

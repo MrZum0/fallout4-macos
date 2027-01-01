@@ -14,7 +14,8 @@
   - **4 Source & Utility Tabs**: `Local Files` (drag-and-drop folder / `.app` / GOG `setup_*.exe`, async auto-scan, Base-Only / All / Custom DLC selector), **`Download from Steam`** (100% in-app POSIX PTY SteamCMD with secure `NSSecureTextField` Password & Steam Guard bar — zero Terminal popups, credentials never logged), **`Download from GOG`** (2-step browser OAuth + `on_login_success` paste), and **`BA2 & Mod Tools`** (drag-and-drop Next-Gen BA2 v7/v8 → v1 converter, MO2 profile import, FOMOD inspector).
   - Live `@@STEP` / `@@DL_PROGRESS` / `@@PROMPT` / `@@DONE` telemetry, `visibleFrame`-clamped collapsible Build Log, GitHub `main` repo sync, and **SHA-256 verified DMG Self-Updater** (`Check for Updates…` + `--self-update-test`).
   - **Unified Havok High-FPS Frame Pacer** (60 Hz & 120 Hz ProMotion dynamic `fMaxTime` + delta clamping), **Apple Silicon `AVFoundation` Bink2 video decoding**, and **Steamworks ARM64 bridge + Steam Overlay + `macfo4_proton` Steam Play Auto-Cloud**.
-- **[`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp)** (99.98% byte-matched C++ decompilation of *Fallout 4* PC `1.10.163`) compiled natively to `arm64-apple-macos14.0` Mach-O (**100.0% pass rate on 541/541 sampled units / 5,211 ARM64 functions; 98.1% across 1,082 sampled units / 10,239 ARM64 functions**), with **PE `.rdata`/`.data` symbol binding** and **cross-ABI MSVC C++ EH (`_CxxThrowException`) & SEH unwind runtime**.
+- **[`momusdigital/f4_decomp`](https://github.com/momusdigital/f4_decomp)** (99.98% byte-matched C++ decompilation of *Fallout 4* PC `1.10.163`) compiled natively to `arm64-apple-macos14.0` Mach-O (**100.0% pass rate on 1,082/1,082 `--every 25` sampled units** with zero LLVM IR or linker failures), with **direct contiguous live PE `.rdata`/`.data`/`.bss` addressing (`g_f4_pe_base + rva` mapped at exact Win64 `0x140000000`)**, **chunked ARM64 static archiving (`libf4_decomp_arm64.a`)**, **WinMain boot-closure execution (`__tmainCRTStartup` → `WinMain` → `InitGame` → `MemoryManager` → `BSStringPool` → `BSResource`)**, **Metal 3 Boot Diagnostics HUD**, and **cross-ABI MSVC C++ EH & POSIX signal-to-SEH fault recovery**.
+  - *Honest bring-up status (`v0.5.0`):* Native ARM64 `WinMain` boot bring-up is active and verified live against `Fallout4.exe` (`1.10.163`, Steam & GOG); the blank gray screen is replaced by a live Metal 3 Pip-Boy Boot HUD showing real-time PE/vtable/IAT/ARM64 status, and `MacFO4 Installer.app` now compiles the `WinMain` ARM64 boot closure (`1,000` units, ~13,300+ native functions, cached) by default (with `./quick-install.sh --decomp-full` available for all 27,045 units). Full playable 3D gameplay bring-up continues in upcoming releases.
 - **[`julianthomas04/OpenFO4`](https://github.com/julianthomas04/OpenFO4)** architecture for **Rust-accelerated engine subsystems (`libf4_rust_core`)**:
   - **Zero-Copy BA2 Archive Engine (v1 + Next-Gen v7/v8)** with parallel decompression & lossless v7/v8 → v1 compatibility.
   - **Bounded Concurrent LRU `SharedCache`** with `OnceLock` single-flight deduplication + **Sharded 16-Byte Slab Allocator**.
@@ -50,6 +51,9 @@
 
 # Download Base Game Only (1.10.163) via SteamCMD with live PTY progress bar:
 ./quick-install.sh --download-steam --base-only --steam-cloud
+
+# Compile all 27,045 f4_decomp units instead of the fast 1,000-unit WinMain boot closure:
+./quick-install.sh --decomp-full "/path/to/Fallout 4"
 
 # Download Base Game + All Owned DLCs via SteamCMD or GOG GOTY:
 ./quick-install.sh --download-steam --steam-cloud

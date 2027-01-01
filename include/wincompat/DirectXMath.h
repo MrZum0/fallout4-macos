@@ -35,10 +35,74 @@ struct XMMATRIX {
 typedef XMMATRIX FXMMATRIX;
 typedef const XMMATRIX &CXMMATRIX;
 
+static const XMVECTORF32 g_XMZero       = { { 0.0f, 0.0f, 0.0f, 0.0f } };
+static const XMVECTORF32 g_XMOne        = { { 1.0f, 1.0f, 1.0f, 1.0f } };
+static const XMVECTORF32 g_XMNegOne     = { { -1.0f, -1.0f, -1.0f, -1.0f } };
+static const XMVECTORF32 g_XMOneHalf    = { { 0.5f, 0.5f, 0.5f, 0.5f } };
+static const XMVECTORF32 g_XMIdentityR0 = { { 1.0f, 0.0f, 0.0f, 0.0f } };
+static const XMVECTORF32 g_XMIdentityR1 = { { 0.0f, 1.0f, 0.0f, 0.0f } };
+static const XMVECTORF32 g_XMIdentityR2 = { { 0.0f, 0.0f, 1.0f, 0.0f } };
+static const XMVECTORF32 g_XMIdentityR3 = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+static const XMVECTORF32 g_XMInfinity   = { { __builtin_inff(), __builtin_inff(), __builtin_inff(), __builtin_inff() } };
+static const XMVECTORF32 g_XMPi         = { { 3.141592654f, 3.141592654f, 3.141592654f, 3.141592654f } };
+static const XMVECTORF32 g_XMTwoPi      = { { 6.283185307f, 6.283185307f, 6.283185307f, 6.283185307f } };
+static const XMVECTORF32 g_XMHalfPi     = { { 1.570796327f, 1.570796327f, 1.570796327f, 1.570796327f } };
+static const XMVECTORU32 g_XMMask3      = { { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u } };
+static const XMVECTORU32 g_XMMaskX      = { { 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u } };
+static const XMVECTORU32 g_XMMaskY      = { { 0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0x00000000u } };
+static const XMVECTORU32 g_XMMaskZ      = { { 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x00000000u } };
+static const XMVECTORU32 g_XMMaskW      = { { 0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu } };
+static const XMVECTORU32 g_XMSelect1110 = { { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u } };
+static const XMVECTORU32 g_XMSelect1000 = { { 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u } };
+static const XMVECTORU32 g_XMSelect0100 = { { 0x00000000u, 0xFFFFFFFFu, 0x00000000u, 0x00000000u } };
+static const XMVECTORU32 g_XMSelect0010 = { { 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0x00000000u } };
+static const XMVECTORU32 g_XMSelect0001 = { { 0x00000000u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu } };
+static const XMVECTORU32 g_XMAbsMask    = { { 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu } };
+static const XMVECTORU32 g_XMNegateZero = { { 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u } };
+static const XMVECTORU32 g_XMNegativeZero = { { 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u } };
+
+static inline void XMScalarSinCos(float *pSin, float *pCos, float Value) {
+    if (pSin) *pSin = sinf(Value);
+    if (pCos) *pCos = cosf(Value);
+}
+static inline void XMScalarSinCosEst(float *pSin, float *pCos, float Value) { XMScalarSinCos(pSin, pCos, Value); }
+static inline float XMScalarModAngle(float Value) {
+    Value = fmodf(Value + 3.141592654f, 6.283185307f);
+    return Value < 0.0f ? Value + 3.141592654f : Value - 3.141592654f;
+}
 static inline XMVECTOR XMVectorZero() { return _mm_setzero_ps(); }
 static inline XMVECTOR XMVectorSplatOne() { return _mm_set1_ps(1.0f); }
 static inline XMVECTOR XMVectorSet(float x, float y, float z, float w) { return _mm_setr_ps(x, y, z, w); }
 static inline XMVECTOR XMVectorReplicate(float v) { return _mm_set1_ps(v); }
+static inline XMVECTOR XMVectorReplicateInt(uint32_t v) { union { uint32_t u; float f; } c; c.u = v; return _mm_set1_ps(c.f); }
+static inline XMVECTOR XMVectorReciprocal(FXMVECTOR v) { return _mm_div_ps(_mm_set1_ps(1.0f), v); }
+static inline XMVECTOR XMVectorReciprocalEst(FXMVECTOR v) { return _mm_rcp_ps(v); }
+static inline XMVECTOR XMVectorSqrt(FXMVECTOR v) { return _mm_sqrt_ps(v); }
+static inline XMVECTOR XMVectorSqrtEst(FXMVECTOR v) { return _mm_sqrt_ps(v); }
+static inline XMVECTOR XMVectorReciprocalSqrt(FXMVECTOR v) { return _mm_div_ps(_mm_set1_ps(1.0f), _mm_sqrt_ps(v)); }
+static inline XMVECTOR XMVectorReciprocalSqrtEst(FXMVECTOR v) { return _mm_rsqrt_ps(v); }
+static inline XMVECTOR XMVector2LengthSq(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[0]*v.m128_f32[0] + v.m128_f32[1]*v.m128_f32[1]); }
+static inline XMVECTOR XMVector3LengthSq(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[0]*v.m128_f32[0] + v.m128_f32[1]*v.m128_f32[1] + v.m128_f32[2]*v.m128_f32[2]); }
+static inline XMVECTOR XMVector4LengthSq(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[0]*v.m128_f32[0] + v.m128_f32[1]*v.m128_f32[1] + v.m128_f32[2]*v.m128_f32[2] + v.m128_f32[3]*v.m128_f32[3]); }
+static inline XMVECTOR XMVector3LengthEst(FXMVECTOR v) { return _mm_sqrt_ps(XMVector3LengthSq(v)); }
+static inline XMVECTOR XMVector3NormalizeEst(FXMVECTOR v) { return _mm_mul_ps(v, XMVectorReciprocalSqrtEst(XMVector3LengthSq(v))); }
+static inline XMVECTOR XMVectorClamp(FXMVECTOR v, FXMVECTOR lo, FXMVECTOR hi) { return _mm_min_ps(_mm_max_ps(v, lo), hi); }
+static inline XMVECTOR XMVectorSaturate(FXMVECTOR v) { return XMVectorClamp(v, _mm_setzero_ps(), _mm_set1_ps(1.0f)); }
+static inline XMVECTOR XMVectorLerp(FXMVECTOR v0, FXMVECTOR v1, float t) { return _mm_add_ps(v0, _mm_mul_ps(_mm_sub_ps(v1, v0), _mm_set1_ps(t))); }
+static inline XMVECTOR XMVectorEqual(FXMVECTOR a, FXMVECTOR b) { return _mm_cmpeq_ps(a, b); }
+static inline XMVECTOR XMVectorGreater(FXMVECTOR a, FXMVECTOR b) { return _mm_cmpgt_ps(a, b); }
+static inline XMVECTOR XMVectorLess(FXMVECTOR a, FXMVECTOR b) { return _mm_cmplt_ps(a, b); }
+static inline XMVECTOR XMVectorGreaterOrEqual(FXMVECTOR a, FXMVECTOR b) { return _mm_cmpge_ps(a, b); }
+static inline XMVECTOR XMVectorLessOrEqual(FXMVECTOR a, FXMVECTOR b) { return _mm_cmple_ps(a, b); }
+static inline XMVECTOR XMVectorMergeXY(FXMVECTOR a, FXMVECTOR b) { return _mm_unpacklo_ps(a, b); }
+static inline XMVECTOR XMVectorMergeZW(FXMVECTOR a, FXMVECTOR b) { return _mm_unpackhi_ps(a, b); }
+template <uint32_t E0, uint32_t E1, uint32_t E2, uint32_t E3>
+static inline XMVECTOR XMVectorSwizzle(FXMVECTOR v) { return _mm_setr_ps(v.m128_f32[E0&3], v.m128_f32[E1&3], v.m128_f32[E2&3], v.m128_f32[E3&3]); }
+template <uint32_t P0, uint32_t P1, uint32_t P2, uint32_t P3>
+static inline XMVECTOR XMVectorPermute(FXMVECTOR a, FXMVECTOR b) {
+    float arr[8] = { a.m128_f32[0], a.m128_f32[1], a.m128_f32[2], a.m128_f32[3], b.m128_f32[0], b.m128_f32[1], b.m128_f32[2], b.m128_f32[3] };
+    return _mm_setr_ps(arr[P0&7], arr[P1&7], arr[P2&7], arr[P3&7]);
+}
 static inline XMVECTOR XMVectorSplatX(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[0]); }
 static inline XMVECTOR XMVectorSplatY(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[1]); }
 static inline XMVECTOR XMVectorSplatZ(FXMVECTOR v) { return _mm_set1_ps(v.m128_f32[2]); }

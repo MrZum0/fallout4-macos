@@ -93,7 +93,6 @@ void _ReadBarrier(void);
 void _WriteBarrier(void);
 void __debugbreak(void);
 void __fastfail(unsigned int c);
-void __nop(void);
 void *_ReturnAddress(void);
 void *_AddressOfReturnAddress(void);
 unsigned char _BitScanForward(unsigned long *idx, unsigned long mask);
@@ -117,6 +116,7 @@ static __inline void _mm_mfence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST);
 static __inline void _mm_sfence(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
 static __inline void _mm_lfence(void) { __atomic_thread_fence(__ATOMIC_ACQUIRE); }
 static __inline void _mm_pause(void) { __asm__ __volatile__("yield"); }
+static __inline void __nop(void) { __asm__ __volatile__("nop"); }
 static __inline uint64_t __rdtsc(void) {
     uint64_t v = 0;
     __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v));

@@ -49,6 +49,27 @@ namespace placeholders {
     struct _Ph1 {}; struct _Ph2 {}; struct _Ph3 {}; struct _Ph4 {};
     static constexpr _Ph1 _1{}; static constexpr _Ph2 _2{}; static constexpr _Ph3 _3{}; static constexpr _Ph4 _4{};
 }
+struct _Nil {};
+template <int _Idx> struct _Ph {};
+template <bool _Forced, class _Ret, class _Fun, class... _Types> struct _Bind {
+    _Fun _Fn;
+    template <class... _CallArgs> _Ret operator()(_CallArgs&&...) { return _Ret(); }
+};
+template <bool _Forced, class _Fun, class... _Types> struct _Bind<_Forced, void, _Fun, _Types...> {
+    _Fun _Fn;
+    template <class... _CallArgs> void operator()(_CallArgs&&...) {}
+};
+template <class T> class reference_wrapper {
+    T *_p;
+public:
+    typedef T type;
+    reference_wrapper(T &x) noexcept : _p(&x) {}
+    operator T&() const noexcept { return *_p; }
+    T &get() const noexcept { return *_p; }
+};
+template <class T> reference_wrapper<T> ref(T &x) noexcept { return reference_wrapper<T>(x); }
+template <class T> reference_wrapper<const T> cref(const T &x) noexcept { return reference_wrapper<const T>(x); }
 template <class F, class... Args> struct _Binder { template <class... CallArgs> void operator()(CallArgs&&...) const {} };
 template <class F, class... Args> _Binder<F, Args...> bind(F&&, Args&&...) { return _Binder<F, Args...>{}; }
+template <class Pmf, class Ret, class... Args> struct _Pmf_wrap { Pmf _Fn; };
 }

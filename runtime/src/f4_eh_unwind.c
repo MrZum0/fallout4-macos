@@ -9,11 +9,15 @@
  */
 #include "f4_runtime.h"
 
+#include <execinfo.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ucontext.h>
+#include <unistd.h>
 
 #define F4_EH_MAX_FRAMES 64
 #define F4_MSVC_CXX_EXCEPTION_CODE 0xE06D7363u
@@ -29,6 +33,69 @@ static _Thread_local F4EhFrame g_eh_stack[F4_EH_MAX_FRAMES];
 static _Thread_local int g_eh_depth = 0;
 static _Thread_local uint32_t g_last_exception_code = 0;
 static _Thread_local void *g_last_exception_obj = NULL;
+static _Thread_local uint64_t g_last_fault_va = 0;
+static _Thread_local uint64_t g_last_fault_pc = 0;
+
+static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
+    void *fault_addr = info ? info->si_addr : NULL;
+    uintptr_t pc = 0;
+    uintptr_t lr = 0;
+#if defined(__aarch64__) && defined(__APPLE__)
+    ucontext_t *uc = (ucontext_t *)uctx_raw;
+    if (uc && uc->uc_mcontext) {
+        pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+        lr = (uintptr_t)uc->uc_mcontext->__ss.__lr;
+    }
+#else
+    (void)uctx_raw;
+#endif
+    uint64_t pc_va = f4_pe_host_to_va((const void *)pc);
+    uint64_t addr_va = f4_pe_host_to_va(fault_addr);
+    g_last_fault_pc = (uint64_t)pc;
+    g_last_fault_va = pc_va ? pc_va : addr_va;
+    fprintf(stderr,
+            "\n[MacFO4 FAULT] signal=%d (%s) pc=0x%llx%s lr=0x%llx fault_addr=%p%s\n",
+            sig,
+            sig == SIGSEGV ? "SIGSEGV" : (sig == SIGBUS ? "SIGBUS" : (sig == SIGILL ? "SIGILL" : "SIGTRAP")),
+            (unsigned long long)pc,
+            pc_va ? " [UNCOMPILED PE .text!]" : "",
+            (unsigned long long)lr,
+            fault_addr,
+            addr_va ? " [inside PE image]" : "");
+    if (pc_va) {
+        fprintf(stderr, "[MacFO4 FAULT] Faulting PC maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)pc_va);
+    }
+    if (addr_va && addr_va != pc_va) {
+        fprintf(stderr, "[MacFO4 FAULT] Faulting address maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)addr_va);
+    }
+    void *frames[16];
+    int nf = backtrace(frames, 16);
+    backtrace_symbols_fd(frames, nf, STDERR_FILENO);
+    fflush(stderr);
+
+    if (g_eh_depth > 0) {
+        uint32_t win_code = (sig == SIGILL) ? 0xC000001Du /* STATUS_ILLEGAL_INSTRUCTION */
+                                            : 0xC0000005u /* STATUS_ACCESS_VIOLATION */;
+        g_last_exception_code = win_code;
+        g_last_exception_obj = fault_addr;
+        F4EhFrame *top = &g_eh_stack[g_eh_depth - 1];
+        top->last_code = win_code;
+        top->last_object = fault_addr;
+        siglongjmp(top->env, 1);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+void f4_eh_install_crash_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = f4_crash_signal_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+}
 
 typedef int32_t (*F4UnhandledFilterFn)(void *exception_pointers);
 static F4UnhandledFilterFn g_unhandled_filter = NULL;
@@ -39,9 +106,11 @@ int f4_eh_try_invoke(void (*fn)(void *), void *ctx, uint32_t *out_exception_code
         fn(ctx);
         return 0;
     }
+    g_last_fault_va = 0;
+    g_last_fault_pc = 0;
     F4EhFrame *frame = &g_eh_stack[g_eh_depth++];
     memset(frame, 0, sizeof(*frame));
-    int caught = sigsetjmp(frame->env, 0);
+    int caught = sigsetjmp(frame->env, 1);
     if (caught == 0) {
         fn(ctx);
         g_eh_depth--;
@@ -59,6 +128,14 @@ uint32_t f4_eh_last_exception_code(void) {
 
 void *f4_eh_last_exception_object(void) {
     return g_last_exception_obj;
+}
+
+uint64_t f4_eh_last_fault_va(void) {
+    return g_last_fault_va;
+}
+
+uint64_t f4_eh_last_fault_pc(void) {
+    return g_last_fault_pc;
 }
 
 static void dispatch_unwind(uint32_t code, void *obj, const void *throw_info) {

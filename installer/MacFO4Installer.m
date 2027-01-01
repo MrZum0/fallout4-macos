@@ -1136,9 +1136,9 @@ didFinishDownloadingToURL:(NSURL *)location {
                              checked:NO
                              tooltip:@"Passes --dmg to wrap Fallout 4.app in a compressed .dmg image."
                               action:@selector(onOptionChanged:)];
-    self.optFullDecomp = [self makeCheckbox:@"Compile f4_decomp ARM64 units (cached)"
-                                    checked:NO
-                                    tooltip:@"Compiles momusdigital/f4_decomp C++ units to native ARM64 Mach-O (uncheck for fast runtime-only build)."
+    self.optFullDecomp = [self makeCheckbox:@"Compile f4_decomp ARM64 game code (cached)"
+                                    checked:YES
+                                    tooltip:@"Compiles momusdigital/f4_decomp WinMain boot closure (~9,200+ native ARM64 functions in ~35s, cached in ~/Library/Caches/MacFO4/decomp_cache). Uncheck for runtime-only shell."
                                      action:@selector(onOptionChanged:)];
     self.optKeepCache = [self makeCheckbox:@"Keep build cache"
                                    checked:YES

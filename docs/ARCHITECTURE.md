@@ -1,4 +1,4 @@
-# MacFO4 Technical Architecture (v0.4.0)
+# MacFO4 Technical Architecture (v0.5.0)
 
 ## 1. MacBeth-Inspired Native AppKit Downloader, Converter & Installer
 
@@ -12,11 +12,11 @@ Rebuilt from scratch in pure Objective-C AppKit (`installer/MacFO4Installer.m`, 
 
 `f4_decomp` matches 273,058 of 273,101 functions (99.98% of code bytes) of *Fallout 4* PC `1.10.163` in MSVC 2012 x64 C++. Our two-stage LLVM IR retargeter (`tools/f4_compile.py` + `tools/f4_ir_retarget.py`) preserves Win64 LLP64 struct layouts, `wchar_t == 2`, Microsoft C++ vtables, and 206 SSE/DirectXMath/interlocked intrinsics lowered to ARM64 NEON vectors:
 
-- **Compiler Closure (`v0.4.0`)**:
-  - **541 / 541 sampled units (`--every 50`): 100.0% pass rate, 5,211 native ARM64 functions exported, 0 IR errors.**
-  - **1,061 / 1,082 sampled units (`--every 25`): 98.1% pass rate, 10,239 native ARM64 functions exported.**
-  - Handles MSVC 2012 quirks automatically: anonymous-namespace `extern`s, single-block `f4m_*` nested explicit template specializations, placement `operator delete(void*, void*)` virtual-destructor hiding, temporary-to-non-const-lvalue-reference binding (`/Zc:referenceBinding-`), and multi-block `f4staging` unit splitting (`ld -r`).
-- **PE `.reloc` + `.rdata`/`.data` Binding (`runtime/src/f4_pe_loader.c`, `tools/f4_link_table.py`)** and **Cross-ABI C++ EH & SEH Unwind (`runtime/src/f4_eh_unwind.c`)**: Rewrites `.reloc` vtables to ARM64 functions, resolves IAT shims, synchronizes PE `.rdata`/`.data` globals into `f4dat_*` slots, and handles `_CxxThrowException` (`0xE06D7363`) & SEH unwinding cleanly.
+- **Compiler Closure & Direct PE Addressing (`v0.5.0`)**:
+  - **1,082 / 1,082 sampled units (`--every 25`): 100.0% pass rate, 0 IR errors, 0 linker errors.**
+  - **Direct Live PE `.rdata`/`.data`/`.bss` Addressing (`g_f4_pe_base + rva`)**: Maps `Fallout4.exe` (`1.10.163` Steam & GOG) at Win64 image base `0x140000000` (`mmap` hint), rewrites every non-TLS `f4dat_*` / `__ImageBase` access inside function bodies to live PE memory, preserves Mach-O `_Thread_local` `.tls` slots (`f4tls_*`), strips premature `@llvm.global_ctors` so static constructors execute via `_initterm` inside `__tmainCRTStartup`, and promotes anonymous-namespace `?A0x` `f4fn_*` exports to `weak_odr`.
+  - **Chunked ARM64 Archiving & Boot-Closure Bring-Up (`tools/build.py`, `tools/f4_compile.py`, `runtime/src/f4_win32_user.c`)**: Packs arbitrarily many `.o` files (up to all 27,045 units) into `libf4_decomp_arm64.a` without hitting macOS `ARG_MAX`. Default `1,000`-unit `WinMain` boot closure seeds `CRTStartup`, `WinMain`/`InitGame`, `MemoryManager`/`BSSmallBlockAllocator`/`BSStringPool`/`BSResource`, `BSGraphics`/`DXGI`/`D3D11`, and `INISettingCollection`, backed by 100+ native Win32 User32/GDI/Registry/INI/FS/CRT shims and full DXGI `IDXGIFactory`/`IDXGIAdapter`/`IDXGIOutput` COM vtables.
+  - **Metal 3 Boot Diagnostics HUD & Signal-to-EH Fault Recovery (`macos/F4App.m`, `runtime/src/f4_eh_unwind.c`)**: Immediately renders a live Metal 3 dark slate frame + Pip-Boy Boot HUD showing verified PE/vtable/IAT/native-fn stats (auto-hiding on first `IDXGISwapChain::Present` frame) and unwinds `SIGSEGV`/`SIGBUS`/`SIGILL` + `_CxxThrowException` (`0xE06D7363`) cleanly with exact `Fallout4.exe` VA diagnostics.
 
 ## 3. Rust Performance Core (`rust/f4_rust_core` -> `libf4_rust_core.a`)
 

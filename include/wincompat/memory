@@ -4,18 +4,34 @@
 #include <utility>
 namespace std {
 template <class T> struct allocator {
-    typedef T value_type; typedef T* pointer; typedef const T* const_pointer; typedef size_t size_type;
+    typedef T value_type; typedef T* pointer; typedef const T* const_pointer;
+    typedef T& reference; typedef const T& const_reference;
+    typedef size_t size_type; typedef ptrdiff_t difference_type;
     template <class U> struct rebind { typedef allocator<U> other; };
+    allocator() noexcept {}
+    template <class U> allocator(const allocator<U>&) noexcept {}
     T* allocate(size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
     void deallocate(T* p, size_t) { ::operator delete(p); }
+    template <class U, class... Args> void construct(U* p, Args&&... args) {
+        ::new (static_cast<void*>(p)) U(static_cast<Args&&>(args)...);
+    }
+    template <class U> void destroy(U* p) { p->~U(); }
 };
 template <class T> struct default_delete { void operator()(T* p) const { delete p; } };
 template <class T, class D = default_delete<T>> class unique_ptr {
     T* _p;
 public:
+    typedef T element_type;
+    typedef T* pointer;
+    typedef D deleter_type;
     unique_ptr(T* p = 0) : _p(p) {}
+    unique_ptr(unique_ptr&& o) noexcept : _p(o._p) { o._p = 0; }
     ~unique_ptr() { delete _p; }
+    unique_ptr& operator=(unique_ptr&& o) noexcept { if (this != &o) { delete _p; _p = o._p; o._p = 0; } return *this; }
     T* get() const { return _p; }
+    T* release() { T* t = _p; _p = 0; return t; }
+    void reset(T* p = 0) { T* old = _p; _p = p; if (old) delete old; }
+    void swap(unique_ptr& o) { T* t = _p; _p = o._p; o._p = t; }
     T* operator->() const { return _p; }
     T& operator*() const { return *_p; }
     explicit operator bool() const { return _p != 0; }

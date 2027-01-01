@@ -18,6 +18,7 @@ public:
     iterator end() { return 0; }
     const_iterator begin() const { return 0; }
     const_iterator end() const { return 0; }
+    iterator _Make_iter(const_iterator it) const { return const_cast<iterator>(it); }
     void push_back(const T&) { ++_Mysize; }
     void pop_back() { if (_Mysize) --_Mysize; }
     void clear() { _Mysize = 0; }

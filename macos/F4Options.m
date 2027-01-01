@@ -39,7 +39,8 @@
     [v addSubview:hdr];
 
     NSTextField *sub = [NSTextField labelWithString:
-        [NSString stringWithFormat:@"Engine: f4_decomp 1.10.163 ARM64 • %s", f4_rust_core_version()]];
+        [NSString stringWithFormat:@"Engine: f4_decomp 1.10.163 ARM64 (%zu native fns) • %s",
+         f4_native_fn_table_count(), f4_rust_core_version()]];
     sub.font = [NSFont systemFontOfSize:11];
     sub.textColor = NSColor.secondaryLabelColor;
     sub.frame = NSMakeRect(20, 274, 440, 18);

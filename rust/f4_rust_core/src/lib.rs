@@ -622,7 +622,7 @@ pub extern "C" fn f4_save_parse_header(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn f4_rust_core_version() -> *const c_char {
-    c"MacFO4-RustCore/0.4.0".as_ptr()
+    c"MacFO4-RustCore/0.5.0".as_ptr()
 }
 
 #[cfg(test)]

@@ -22,11 +22,55 @@
 #define FALSE 0
 #endif
 
+#define PM_NOREMOVE 0x0000u
+#define PM_REMOVE 0x0001u
+#define PM_NOYIELD 0x0002u
+#define MB_OK 0x00000000u
+#define MB_OKCANCEL 0x00000001u
+#define MB_ABORTRETRYIGNORE 0x00000002u
+#define MB_YESNOCANCEL 0x00000003u
+#define MB_YESNO 0x00000004u
+#define MB_ICONHAND 0x00000010u
+#define MB_ICONERROR 0x00000010u
+#define MB_ICONSTOP 0x00000010u
+#define MB_ICONQUESTION 0x00000020u
+#define MB_ICONEXCLAMATION 0x00000030u
+#define MB_ICONWARNING 0x00000030u
+#define MB_ICONASTERISK 0x00000040u
+#define MB_ICONINFORMATION 0x00000040u
+#define WM_DESTROY 0x0002u
+#define WM_SIZE 0x0005u
+#define WM_ACTIVATE 0x0006u
+#define WM_CLOSE 0x0010u
+#define WM_QUIT 0x0012u
+#define WM_INPUT 0x00FFu
+#define WM_KEYDOWN 0x0100u
+#define WM_KEYUP 0x0101u
+#define WM_CHAR 0x0102u
+#define WM_SYSKEYDOWN 0x0104u
+#define SW_HIDE 0
+#define SW_SHOWNORMAL 1
+#define SW_SHOW 5
+#define SW_SHOWDEFAULT 10
+#define WS_OVERLAPPED 0x00000000u
+#define WS_POPUP 0x80000000u
+#define WS_VISIBLE 0x10000000u
+#define WS_CAPTION 0x00C00000u
+#define WS_SYSMENU 0x00080000u
+#define WS_THICKFRAME 0x00040000u
+#define WS_MINIMIZEBOX 0x00020000u
+#define WS_MAXIMIZEBOX 0x00010000u
+#define WS_OVERLAPPEDWINDOW (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+#define CS_VREDRAW 0x0001u
+#define CS_HREDRAW 0x0002u
+#define CS_OWNDC 0x0020u
+
 typedef int BOOL;
 typedef unsigned char BYTE, UCHAR, *PBYTE, *LPBYTE;
 typedef unsigned short WORD, USHORT, *PWORD, *LPWORD;
 typedef unsigned long DWORD, ULONG, *PDWORD, *LPDWORD;
 typedef unsigned int UINT, *PUINT;
+typedef int INT, *PINT;
 typedef long LONG, *PLONG;
 typedef short SHORT;
 typedef char CHAR, *LPSTR, *PSTR;
@@ -50,7 +94,7 @@ typedef unsigned short WCHAR;
 typedef WCHAR *LPWSTR, *PWSTR;
 typedef const WCHAR *LPCWSTR, *PCWSTR;
 
-typedef void *HANDLE, *HMODULE, *HINSTANCE, *HWND, *HDC, *HGLRC, *HKEY, *HICON, *HCURSOR, *HBRUSH, *HMENU, *HRSRC, *HGLOBAL, *HMONITOR;
+typedef void *HANDLE, *HMODULE, *HINSTANCE, *HWND, *HDC, *HGLRC, *HKEY, *HICON, *HCURSOR, *HBRUSH, *HMENU, *HRSRC, *HGLOBAL, *HLOCAL, *HMONITOR;
 
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
 #define INVALID_FILE_ATTRIBUTES ((DWORD)0xFFFFFFFFu)
@@ -112,6 +156,10 @@ typedef struct _GUID {
     unsigned short Data3;
     unsigned char Data4[8];
 } GUID, IID, CLSID;
+typedef struct _LUID {
+    DWORD LowPart;
+    LONG HighPart;
+} LUID, *PLUID;
 #ifdef __cplusplus
 typedef const GUID &REFGUID;
 typedef const IID &REFIID;
@@ -285,6 +333,15 @@ BOOL WINAPI CloseHandle(HANDLE h);
 LPVOID WINAPI VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD prot);
 BOOL WINAPI VirtualFree(LPVOID addr, SIZE_T size, DWORD type);
 BOOL WINAPI VirtualProtect(LPVOID addr, SIZE_T size, DWORD prot, PDWORD oldProt);
+HLOCAL WINAPI LocalAlloc(UINT uFlags, SIZE_T uBytes);
+HLOCAL WINAPI LocalFree(HLOCAL hMem);
+HGLOBAL WINAPI GlobalAlloc(UINT uFlags, SIZE_T dwBytes);
+HGLOBAL WINAPI GlobalFree(HGLOBAL hMem);
+LPVOID WINAPI GlobalLock(HGLOBAL hMem);
+BOOL WINAPI GlobalUnlock(HGLOBAL hMem);
+HANDLE WINAPI GetProcessHeap(void);
+LPVOID WINAPI HeapAlloc(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes);
+BOOL WINAPI HeapFree(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem);
 HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl);
 HANDLE WINAPI CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl);
 BOOL WINAPI ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov);
@@ -317,6 +374,54 @@ BOOL WINAPI SetCursorPos(int x, int y);
 BOOL WINAPI ClipCursor(const RECT *r);
 BOOL WINAPI GetClipCursor(LPRECT r);
 HWND WINAPI SetFocus(HWND hwnd);
+HWND WINAPI GetActiveWindow(void);
+HWND WINAPI GetForegroundWindow(void);
+BOOL WINAPI SetForegroundWindow(HWND hwnd);
+BOOL WINAPI ShowWindow(HWND hwnd, int nCmdShow);
+BOOL WINAPI SetWindowPos(HWND hwnd, HWND hAfter, int x, int y, int cx, int cy, UINT flags);
+BOOL WINAPI SetWindowTextA(HWND hwnd, LPCSTR text);
+HWND WINAPI FindWindowA(LPCSTR cls, LPCSTR title);
+BOOL WINAPI IsIconic(HWND hwnd);
+BOOL WINAPI GetClientRect(HWND hwnd, LPRECT r);
+BOOL WINAPI GetWindowRect(HWND hwnd, LPRECT r);
+BOOL WINAPI ClientToScreen(HWND hwnd, LPPOINT pt);
+BOOL WINAPI SetRect(LPRECT r, int xL, int yT, int xR, int yB);
+BOOL WINAPI AdjustWindowRect(LPRECT r, DWORD style, BOOL menu);
+int WINAPI GetSystemMetrics(int idx);
+void *WINAPI GetStockObject(int i);
+void *WINAPI GetDC(HWND hwnd);
+int WINAPI GetDeviceCaps(void *hdc, int idx);
+int WINAPI MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR cap, UINT type);
+int WINAPI MessageBoxW(HWND hwnd, LPCWSTR text, LPCWSTR cap, UINT type);
+short WINAPI GetAsyncKeyState(int vKey);
+HMODULE WINAPI GetModuleHandleA(LPCSTR name);
+HMODULE WINAPI GetModuleHandleW(LPCWSTR name);
+DWORD WINAPI GetModuleFileNameA(HMODULE mod, LPSTR buf, DWORD sz);
+DWORD WINAPI GetModuleFileNameW(HMODULE mod, LPWSTR buf, DWORD sz);
+void WINAPI ExitProcess(UINT code);
+void WINAPI ExitThread(DWORD code);
+HANDLE WINAPI GetProcessHeap(void);
+LPVOID WINAPI HeapAlloc(HANDLE h, DWORD flags, SIZE_T bytes);
+BOOL WINAPI HeapFree(HANDLE h, DWORD flags, LPVOID mem);
+DWORD WINAPI SleepEx(DWORD ms, BOOL alertable);
+BOOL WINAPI SwitchToThread(void);
+DWORD WINAPI ResumeThread(HANDLE h);
+DWORD WINAPI SuspendThread(HANDLE h);
+DWORD_PTR WINAPI SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
+DWORD WINAPI GetFileAttributesA(LPCSTR path);
+DWORD WINAPI GetFileSize(HANDLE h, LPDWORD high);
+BOOL WINAPI GetFileSizeEx(HANDLE h, LARGE_INTEGER *sz);
+DWORD WINAPI SetFilePointer(HANDLE h, LONG dist, LONG *high, DWORD method);
+BOOL WINAPI SetFilePointerEx(HANDLE h, LARGE_INTEGER dist, LARGE_INTEGER *out, DWORD method);
+BOOL WINAPI SetEndOfFile(HANDLE h);
+BOOL WINAPI FlushFileBuffers(HANDLE h);
+BOOL WINAPI CopyFileA(LPCSTR src, LPCSTR dst, BOOL failIfExists);
+UINT WINAPI GetPrivateProfileIntA(LPCSTR app, LPCSTR key, int def, LPCSTR file);
+DWORD WINAPI GetPrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR def, LPSTR out, DWORD sz, LPCSTR file);
+BOOL WINAPI WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR val, LPCSTR file);
+BOOL WINAPI IsDebuggerPresent(void);
+void WINAPI DebugBreak(void);
+UINT WINAPI SetErrorMode(UINT mode);
 HRESULT WINAPI CoInitializeEx(LPVOID res, DWORD coinit);
 void WINAPI CoUninitialize(void);
 HRESULT WINAPI CoCreateInstance(REFCLSID rclsid, LPVOID outer, DWORD ctx, REFIID riid, LPVOID *ppv);

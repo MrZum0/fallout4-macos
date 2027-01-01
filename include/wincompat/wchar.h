@@ -21,6 +21,11 @@ wchar_t *wcsstr(const wchar_t *h, const wchar_t *n);
 errno_t wcscpy_s(wchar_t *d, size_t dsz, const wchar_t *s);
 errno_t wcsncpy_s(wchar_t *d, size_t dsz, const wchar_t *s, size_t n);
 errno_t wcscat_s(wchar_t *d, size_t dsz, const wchar_t *s);
+wint_t towlower(wint_t c);
+wint_t towupper(wint_t c);
+int iswspace(wint_t c);
+int iswdigit(wint_t c);
+int iswalpha(wint_t c);
 #ifdef __cplusplus
 }
 #endif

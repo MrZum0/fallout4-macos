@@ -3,6 +3,14 @@
 #include <iterator>
 #include <memory>
 namespace std {
+template <class ValueTy, class VoidPtr = void*> struct _Tree_node {
+    _Tree_node *_Left;
+    _Tree_node *_Parent;
+    _Tree_node *_Right;
+    char _Color;
+    char _Isnil;
+    ValueTy _Myval;
+};
 template <class K, class V, class Cmp = less<K>, class Alloc = allocator<pair<const K, V>>> class map {
 public:
     typedef K key_type;

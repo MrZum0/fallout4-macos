@@ -5,6 +5,12 @@ typedef long long ptrdiff_t;
 typedef long long intptr_t;
 typedef unsigned long long uintptr_t;
 typedef int errno_t;
+#ifndef __cplusplus
+#ifndef _WCHAR_T_DEFINED
+#define _WCHAR_T_DEFINED
+typedef unsigned short wchar_t;
+#endif
+#endif
 typedef long long __time64_t;
 typedef long long time_t;
 #ifndef NULL

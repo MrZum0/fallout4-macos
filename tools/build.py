@@ -43,12 +43,26 @@ def build_rust_core() -> Path:
     return lib
 
 
+def archive_objects_chunked(objects: list[str], archive_path: Path, chunk_size: int = 400) -> Path:
+    """Packs arbitrarily many Mach-O .o files (up to all 27,045 f4_decomp units) into one
+    static library via chunked `ar rcs` + `ranlib` so we never exceed macOS ARG_MAX."""
+    archive_path.unlink(missing_ok=True)
+    for i in range(0, len(objects), chunk_size):
+        chunk = objects[i:i + chunk_size]
+        subprocess.run(['ar', 'rcs', str(archive_path), *chunk], check=True)
+    subprocess.run(['ranlib', str(archive_path)], check=True)
+    print(f'==> Archived {len(objects)} f4_decomp ARM64 objects -> {archive_path.name}', flush=True)
+    return archive_path
+
+
 def build_app(
     out_dir: Path,
     decomp_dir: Path | None = None,
     decomp_only: str | None = None,
     decomp_every: int = 1,
     decomp_limit: int = 0,
+    decomp_boot_closure: int = 0,
+    decomp_cache_dir: Path | None = None,
     game_data: Path | None = None,
     steam_api_dylib: Path | None = None,
     with_steam: bool = True,
@@ -65,19 +79,23 @@ def build_app(
     clang = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--find', 'clang'], text=True).strip()
 
     extra_objs: list[str] = []
+    decomp_archive: Path | None = None
     manifest_path = out_dir / 'decomp_manifest.json'
     table_c = out_dir / 'f4_func_table.c'
 
     if decomp_dir and (decomp_dir / 'build' / 'units').is_dir():
+        cache_dir = decomp_cache_dir or (out_dir / 'decomp_cache')
         compile_cmd = [
             sys.executable, str(REPO_ROOT / 'tools' / 'f4_compile.py'),
             '--decomp', str(decomp_dir),
-            '--cache-dir', str(out_dir / 'decomp_cache'),
+            '--cache-dir', str(cache_dir),
             '--manifest-out', str(manifest_path),
             '--every', str(decomp_every),
             '--jobs', str(jobs),
             '--deploy-target', deploy_target,
         ]
+        if decomp_boot_closure > 0:
+            compile_cmd.extend(['--boot-closure', str(decomp_boot_closure)])
         if decomp_only:
             compile_cmd.extend(['--only', decomp_only])
         if decomp_limit > 0:
@@ -87,6 +105,8 @@ def build_app(
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         generate_link_table(manifest, table_c)
         extra_objs.extend(manifest.get('objects', []))
+        if extra_objs:
+            decomp_archive = archive_objects_chunked(extra_objs, out_dir / 'libf4_decomp_arm64.a')
     else:
         generate_link_table({}, table_c)
 
@@ -97,6 +117,7 @@ def build_app(
         RUNTIME_SRC / 'f4_frame_pacing.c',
         RUNTIME_SRC / 'f4_win32_kernel.c',
         RUNTIME_SRC / 'f4_win32_fs.c',
+        RUNTIME_SRC / 'f4_win32_user.c',
         RUNTIME_SRC / 'f4_crt_shims.c',
         RUNTIME_SRC / 'f4_steam.c',
         RUNTIME_SRC / 'f4_xaudio2.c',
@@ -151,7 +172,10 @@ def build_app(
         '-isysroot', sdk,
         '-Wl,-rpath,@executable_path/../Frameworks',
         *compiled_objs,
-        *extra_objs,
+    ]
+    if decomp_archive is not None:
+        link_cmd.append(f'-Wl,-force_load,{decomp_archive}')
+    link_cmd.extend([
         str(rust_lib),
         '-lz',
         '-lpthread',
@@ -165,7 +189,7 @@ def build_app(
         '-framework', 'CoreMedia',
         '-framework', 'CoreVideo',
         '-o', str(main_bin),
-    ]
+    ])
     run(link_cmd)
 
     launcher_bin = macos_dir / 'Fallout4SteamLauncher'
@@ -201,8 +225,8 @@ def build_app(
         'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'Fallout 4',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.4.0',
-        'CFBundleVersion': '4',
+        'CFBundleShortVersionString': '0.5.0',
+        'CFBundleVersion': '5',
         'LSApplicationCategoryType': 'public.app-category.games',
         'LSMinimumSystemVersion': deploy_target,
         'NSHighResolutionCapable': True,
@@ -225,6 +249,10 @@ def main():
     ap.add_argument('--decomp-only', default=None)
     ap.add_argument('--decomp-every', type=int, default=1)
     ap.add_argument('--decomp-limit', type=int, default=0)
+    ap.add_argument('--decomp-boot-closure', type=int, default=0,
+                    help='Compile BFS call-graph closure of up to N units rooted at __tmainCRTStartup/WinMain/InitGame/InitWindows')
+    ap.add_argument('--decomp-cache-dir', type=Path, default=None,
+                    help='Persistent object cache directory for incremental f4_decomp builds')
     ap.add_argument('--game-data', type=Path, default=None, help='Path to user Fallout 4 game directory')
     ap.add_argument('--steam-api-dylib', type=Path, default=None)
     ap.add_argument('--no-steam', action='store_true')
@@ -238,6 +266,8 @@ def main():
         decomp_only=args.decomp_only,
         decomp_every=args.decomp_every,
         decomp_limit=args.decomp_limit,
+        decomp_boot_closure=args.decomp_boot_closure,
+        decomp_cache_dir=args.decomp_cache_dir,
         game_data=args.game_data,
         steam_api_dylib=args.steam_api_dylib,
         with_steam=not args.no_steam,

@@ -29,6 +29,7 @@ SKIP_DECOMP="no"
 TRANSCODE_NEXTGEN="yes"
 KEEP_CACHE="yes"
 DECOMP_EVERY="${MACFO4_DECOMP_EVERY:-1}"
+DECOMP_BOOT_CLOSURE="${MACFO4_DECOMP_BOOT_CLOSURE:-1000}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
 
 usage() {
@@ -45,6 +46,8 @@ Options:
   --steam-cloud            Register macfo4_proton Steam Play tool + Steam Auto-Cloud saves
   --no-steam               Build offline app bundle (disable Steam Overlay & Steamworks)
   --decomp-dir <path>      Use an existing local clone of momusdigital/f4_decomp
+  --decomp-boot-closure N  Compile N-unit BFS call-graph closure from WinMain (default: 500, ~35s)
+  --decomp-full            Compile all 27,045 f4_decomp units (~15-20 min first run, cached)
   --skip-decomp            Build runtime shell & Rust core only (for fast launcher/dev tests)
   --no-nextgen-transcode   Skip automatic Next-Gen BA2 v7/v8 -> v1 compatibility transcoding
   --keep-cache             Keep ~/Library/Caches/MacFO4 after installation (default)
@@ -66,6 +69,8 @@ while [[ $# -gt 0 ]]; do
         --steam-cloud) STEAM_CLOUD="yes"; WITH_STEAM="yes"; shift ;;
         --no-steam) WITH_STEAM="no"; STEAM_CLOUD="no"; shift ;;
         --decomp-dir) DECOMP_DIR="$2"; shift 2 ;;
+        --decomp-boot-closure) DECOMP_BOOT_CLOSURE="$2"; shift 2 ;;
+        --decomp-full) DECOMP_BOOT_CLOSURE="0"; DECOMP_EVERY="1"; shift ;;
         --skip-decomp) SKIP_DECOMP="yes"; shift ;;
         --no-nextgen-transcode) TRANSCODE_NEXTGEN="no"; shift ;;
         --keep-cache) KEEP_CACHE="yes"; shift ;;
@@ -375,14 +380,23 @@ BUILD_ARGS=(
 [[ "$WITH_STEAM" == "no" ]] && BUILD_ARGS+=(--no-steam)
 
 if [[ "$SKIP_DECOMP" != "yes" ]]; then
-    step 4 "Compiling momusdigital/f4_decomp C++ → Apple Silicon ARM64 Mach-O..."
+    if [[ "$DECOMP_BOOT_CLOSURE" -gt 0 ]]; then
+        step 4 "Compiling f4_decomp WinMain ARM64 boot closure (${DECOMP_BOOT_CLOSURE} units, cached)..."
+    else
+        step 4 "Compiling full momusdigital/f4_decomp tree → Apple Silicon ARM64 Mach-O..."
+    fi
     if [[ ! -d "$DECOMP_DIR/build/units" ]]; then
         log "Cloning momusdigital/f4_decomp into $DECOMP_DIR..."
         git clone --depth=1 "$F4_DECOMP_REPO" "$DECOMP_DIR"
     fi
-    BUILD_ARGS+=(--decomp "$DECOMP_DIR" --decomp-every "$DECOMP_EVERY")
+    BUILD_ARGS+=(
+        --decomp "$DECOMP_DIR"
+        --decomp-every "$DECOMP_EVERY"
+        --decomp-boot-closure "$DECOMP_BOOT_CLOSURE"
+        --decomp-cache-dir "$CACHE_DIR/decomp_cache"
+    )
 else
-    step 4 "Skipping full f4_decomp compile (fast runtime shell mode)..."
+    step 4 "Skipping f4_decomp compile (fast runtime shell mode)..."
 fi
 
 step 5 "Linking Metal 3 D3D11, AVFoundation Bink2, Havok Frame Pacer, F4SE & Steamworks..."

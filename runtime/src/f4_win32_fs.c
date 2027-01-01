@@ -154,6 +154,66 @@ int f4_shim_WriteFile(void *raw, const void *buf, uint32_t to_write, uint32_t *w
     return 1;
 }
 
+uint32_t f4_shim_GetFileSize(void *raw, uint32_t *hi) {
+    if (hi) *hi = 0;
+    F4FileHandle *fh = (F4FileHandle *)raw;
+    if (!fh || fh->magic != F4_FILE_MAGIC) return 0xffffffffu;
+    uint64_t sz = 0;
+    if (fh->mem_buf) {
+        sz = (uint64_t)fh->mem_len;
+    } else if (fh->fd >= 0) {
+        struct stat st;
+        if (fstat(fh->fd, &st) != 0) return 0xffffffffu;
+        sz = (uint64_t)st.st_size;
+    }
+    if (hi) *hi = (uint32_t)(sz >> 32);
+    return (uint32_t)(sz & 0xffffffffULL);
+}
+
+int f4_shim_GetFileSizeEx(void *raw, int64_t *out_sz) {
+    if (!out_sz) return 0;
+    F4FileHandle *fh = (F4FileHandle *)raw;
+    if (!fh || fh->magic != F4_FILE_MAGIC) return 0;
+    if (fh->mem_buf) {
+        *out_sz = (int64_t)fh->mem_len;
+        return 1;
+    }
+    if (fh->fd >= 0) {
+        struct stat st;
+        if (fstat(fh->fd, &st) != 0) return 0;
+        *out_sz = (int64_t)st.st_size;
+        return 1;
+    }
+    return 0;
+}
+
+int f4_shim_SetFilePointerEx(void *raw, int64_t dist, int64_t *new_pos, uint32_t method) {
+    F4FileHandle *fh = (F4FileHandle *)raw;
+    if (!fh || fh->magic != F4_FILE_MAGIC) return 0;
+    if (fh->mem_buf) {
+        int64_t base = (method == 1) ? (int64_t)fh->mem_pos : ((method == 2) ? (int64_t)fh->mem_len : 0);
+        int64_t target = base + dist;
+        if (target < 0) target = 0;
+        if ((size_t)target > fh->mem_len) target = (int64_t)fh->mem_len;
+        fh->mem_pos = (size_t)target;
+        if (new_pos) *new_pos = target;
+        return 1;
+    }
+    int whence = (method == 1) ? SEEK_CUR : ((method == 2) ? SEEK_END : SEEK_SET);
+    off_t r = lseek(fh->fd, (off_t)dist, whence);
+    if (r < 0) return 0;
+    if (new_pos) *new_pos = (int64_t)r;
+    return 1;
+}
+
+uint32_t f4_shim_SetFilePointer(void *raw, int32_t dist, int32_t *hi, uint32_t method) {
+    int64_t d = hi ? (((int64_t)*hi << 32) | (uint32_t)dist) : (int64_t)dist;
+    int64_t np = 0;
+    if (!f4_shim_SetFilePointerEx(raw, d, &np, method)) return 0xffffffffu;
+    if (hi) *hi = (int32_t)((uint64_t)np >> 32);
+    return (uint32_t)((uint64_t)np & 0xffffffffULL);
+}
+
 int f4_shim_DeleteFileA(const char *name) {
     char p[1280];
     resolve_win_to_posix(name, p, sizeof(p));

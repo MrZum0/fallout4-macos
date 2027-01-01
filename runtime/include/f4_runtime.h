@@ -63,15 +63,20 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
 int f4_pe_load_image(const char *exe_path, F4PeImageInfo *out_info);
 void f4_pe_unload(void);
 void *f4_pe_va_to_host(uint64_t pe_va);
+int f4_pe_is_host_pe_address(const void *ptr);
+uint64_t f4_pe_host_to_va(const void *ptr);
 void *f4_lookup_native_fn(uint64_t pe_va);
 size_t f4_native_fn_table_count(void);
 size_t f4_pe_data_binding_count(void);
 uint32_t f4_pe_bind_data_symbols(void);
 
-/* Cross-ABI C++ EH / SEH unwind runtime */
+/* Cross-ABI C++ EH / SEH unwind runtime & crash diagnostics */
+void f4_eh_install_crash_handler(void);
 int f4_eh_try_invoke(void (*fn)(void *), void *ctx, uint32_t *out_exception_code);
 uint32_t f4_eh_last_exception_code(void);
 void *f4_eh_last_exception_object(void);
+uint64_t f4_eh_last_fault_va(void);
+uint64_t f4_eh_last_fault_pc(void);
 
 /* IAT shim lookup */
 const F4IatShimEntry *f4_get_iat_shims(size_t *out_count);
@@ -88,6 +93,8 @@ int f4_d3d11_init_backend(F4RenderBackend requested);
 F4RenderBackend f4_d3d11_active_backend(void);
 const char *f4_d3d11_backend_name(F4RenderBackend backend);
 int f4_d3d11_metalfx_available(void);
+uint64_t f4_d3d11_frames_presented(void);
+int f4_d3d11_render_boot_frame(float r, float g, float b);
 int f4_metal_compile_dxbc_smoke(const uint8_t *dxbc, size_t len, char *err_buf, size_t err_cap);
 int f4_metal_render_pipeline_smoke(
     const uint8_t *vs_dxbc, size_t vs_len,

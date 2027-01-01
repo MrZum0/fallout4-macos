@@ -35,6 +35,7 @@ errno_t memmove_s(void *dst, size_t dstsz, const void *src, size_t n);
 errno_t strcpy_s(char *dst, size_t dstsz, const char *src);
 errno_t strncpy_s(char *dst, size_t dstsz, const char *src, size_t n);
 errno_t strcat_s(char *dst, size_t dstsz, const char *src);
+errno_t strncat_s(char *dst, size_t dstsz, const char *src, size_t maxcnt);
 errno_t _strlwr_s(char *s, size_t sz);
 errno_t _strupr_s(char *s, size_t sz);
 #ifdef __cplusplus
@@ -42,6 +43,7 @@ errno_t _strupr_s(char *s, size_t sz);
 template <size_t N> inline errno_t strcpy_s(char (&dst)[N], const char *src) { return strcpy_s(dst, N, src); }
 template <size_t N> inline errno_t strncpy_s(char (&dst)[N], const char *src, size_t n) { return strncpy_s(dst, N, src, n); }
 template <size_t N> inline errno_t strcat_s(char (&dst)[N], const char *src) { return strcat_s(dst, N, src); }
+template <size_t N> inline errno_t strncat_s(char (&dst)[N], const char *src, size_t maxcnt) { return strncat_s(dst, N, src, maxcnt); }
 template <size_t N> inline errno_t _strlwr_s(char (&s)[N]) { return _strlwr_s(s, N); }
 template <size_t N> inline errno_t _strupr_s(char (&s)[N]) { return _strupr_s(s, N); }
 #endif
