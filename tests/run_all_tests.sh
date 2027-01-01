@@ -143,8 +143,30 @@ with tempfile.TemporaryDirectory() as td:
         [sys.executable, dl_script, "--mode", "steam", "--label", "DL", "--depots", "1", "--fail-on-depot-error", "--log", logp, "--", sys.executable, ms_fail],
         capture_output=True, text=True, env=dict(os.environ, MACFO4_GUI="1"), timeout=15,
     )
-    assert p2.returncode == 1 and "Downloading depot 377162" in p2.stdout, (p2.returncode, p2.stdout)
-print("  PASS (download_progress.py PTY prompt, depot start & error-detection verified)")
+    assert p2.returncode == 1 and "Fallout 4 Executable" in p2.stdout, (p2.returncode, p2.stdout)
+
+    # Verify live disk-polling progress during silent steamcmd +download_depot transfer
+    watch_root = os.path.join(td, "watch")
+    depot_dir = os.path.join(watch_root, "steamapps", "content", "app_999999", "depot_999991")
+    os.makedirs(depot_dir, exist_ok=True)
+    ms_disk = os.path.join(td, "mock_disk.py")
+    open(ms_disk, "w").write(
+        "import os, sys, time\n"
+        f"dd = {depot_dir!r}\n"
+        "print('Downloading depot 999991 (2 files, 4 MB) ...', flush=True)\n"
+        "with open(os.path.join(dd, 'Fallout4 - Textures1.ba2'), 'wb') as f:\n"
+        "    for _ in range(4):\n"
+        "        f.write(b'A' * (512 * 1024)); f.flush(); os.fsync(f.fileno()); time.sleep(0.35)\n"
+        "print('Depot download complete : \"' + dd + '\" (manifest 7497069378349273908)', flush=True)\n"
+    )
+    p3 = subprocess.run(
+        [sys.executable, dl_script, "--mode", "steam", "--label", "Base", "--depots", "1", "--app-id", "999999", "--watch-dir", watch_root, "--log", logp, "--", sys.executable, ms_disk],
+        capture_output=True, text=True, env=dict(os.environ, MACFO4_GUI="1"), timeout=15,
+    )
+    assert p3.returncode == 0, p3.stderr
+    assert "@@DL_DETAIL " in p3.stdout and "Fallout4 - Textures1.ba2" in p3.stdout and "/ 4.0 MB" in p3.stdout, p3.stdout
+    assert any(ln.startswith("@@DL_PROGRESS ") and not ln.startswith("@@DL_PROGRESS -1") and not ln.startswith("@@DL_PROGRESS 0.0") and not ln.startswith("@@DL_PROGRESS 100.0") for ln in p3.stdout.splitlines()), p3.stdout
+print("  PASS (download_progress.py PTY prompts, live disk-polled bytes/speed/ETA & error-detection verified)")
 PY
 
 echo "==> ALL 5 MACFO4 VERIFICATION STAGES PASSED!"

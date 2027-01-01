@@ -140,6 +140,8 @@ download_from_steam() {
             --mode steam \
             --label "$label" \
             --depots "$depot_cnt" \
+            --app-id 377160 \
+            --watch-dir "$target" \
             --log "$log_file" \
             "${extra_flags[@]}" -- \
             steamcmd +@sSteamCmdForcePlatformType windows \
@@ -318,6 +320,7 @@ download_from_gog() {
     python3 "$SCRIPT_DIR/tools/download_progress.py" \
         --mode gog \
         --label "Downloading Fallout 4 GOTY (GOG)" \
+        --watch-dir "$target" \
         --log "$CACHE_DIR/gogdl.log" -- \
         "$gogdl" --auth-config-path "$auth_cfg" download "$GOG_FO4_GOTY_ID" \
             --platform windows --lang "$LANG_CODE" --path "$target" \

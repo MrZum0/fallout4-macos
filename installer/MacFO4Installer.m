@@ -545,10 +545,28 @@ static NSString *F4DetectFallout4SummaryAtPath(NSString *rawPath, NSInteger *out
     return @"";
 }
 
+static NSString *F4FormatBytes(int64_t bytes) {
+    double b = (double)MAX(0LL, bytes);
+    const char *units[] = { "B", "KB", "MB", "GB" };
+    int u = 0;
+    while (b >= 1024.0 && u < 3) { b /= 1024.0; u++; }
+    if (u == 0) return [NSString stringWithFormat:@"%.0f B", b];
+    return [NSString stringWithFormat:@"%.1f %s", b, units[u]];
+}
+
+static NSString *F4FormatElapsed(NSTimeInterval secs) {
+    NSInteger s = (NSInteger)MAX(0.0, secs);
+    NSInteger h = s / 3600;
+    NSInteger m = (s % 3600) / 60;
+    NSInteger sec = s % 60;
+    if (h > 0) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)h, (long)m, (long)sec];
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)m, (long)sec];
+}
+
 #pragma mark - Async Update Downloader
 
 @interface F4UpdateDownloader : NSObject <NSURLSessionDownloadDelegate>
-@property (nonatomic, copy) void (^progressBlock)(double fraction);
+@property (nonatomic, copy) void (^progressBlock)(double fraction, int64_t bytesWritten, int64_t totalBytes);
 @property (nonatomic, copy) void (^completionBlock)(NSString *downloadedPath, NSString *errorMessage);
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSURLSessionDownloadTask *task;
@@ -587,8 +605,8 @@ static NSString *F4DetectFallout4SummaryAtPath(NSString *rawPath, NSInteger *out
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
     (void)session; (void)downloadTask; (void)bytesWritten;
     double frac = totalBytesExpectedToWrite > 0 ? (double)totalBytesWritten / (double)totalBytesExpectedToWrite : -1.0;
-    void (^pb)(double) = self.progressBlock;
-    if (pb) pb(frac);
+    void (^pb)(double, int64_t, int64_t) = self.progressBlock;
+    if (pb) pb(frac, totalBytesWritten, totalBytesExpectedToWrite);
 }
 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask
@@ -727,8 +745,14 @@ didFinishDownloadingToURL:(NSURL *)location {
 @property (nonatomic, assign) BOOL userToggledSteam;
 
 // Progress & interactive PTY input
+@property (nonatomic, strong) NSProgressIndicator *activitySpinner;
 @property (nonatomic, strong) NSTextField *statusLabel;
+@property (nonatomic, strong) NSTextField *progressPctLabel;
 @property (nonatomic, strong) NSProgressIndicator *progressBar;
+@property (nonatomic, strong) NSTextField *downloadDetailLabel;
+@property (nonatomic, strong) NSTimer *elapsedTimer;
+@property (nonatomic, strong) NSDate *runStartDate;
+@property (nonatomic, copy) NSString *currentDetailText;
 @property (nonatomic, strong) NSBox *ptyBox;
 @property (nonatomic, assign) BOOL ptyVisible;
 @property (nonatomic, strong) NSTextField *ptyPromptLabel;
@@ -1127,17 +1151,37 @@ didFinishDownloadingToURL:(NSURL *)location {
     }
     [self.rootView addSubview:self.optionsBox];
 
-    // 6. Progress Bar & Status
+    // 6. Progress Bar, Activity Spinner & Live Transfer Telemetry
+    self.activitySpinner = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+    self.activitySpinner.style = NSProgressIndicatorStyleSpinning;
+    self.activitySpinner.controlSize = NSControlSizeSmall;
+    self.activitySpinner.displayedWhenStopped = NO;
+
     self.statusLabel = [NSTextField labelWithString:@"Ready."];
     self.statusLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     self.statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    self.progressPctLabel = [NSTextField labelWithString:@""];
+    self.progressPctLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightSemibold];
+    self.progressPctLabel.textColor = [NSColor secondaryLabelColor];
+    self.progressPctLabel.alignment = NSTextAlignmentRight;
+
     self.progressBar = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
     self.progressBar.style = NSProgressIndicatorStyleBar;
     self.progressBar.indeterminate = NO;
     self.progressBar.minValue = 0.0;
     self.progressBar.maxValue = 100.0;
+
+    self.downloadDetailLabel = [NSTextField labelWithString:@""];
+    self.downloadDetailLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    self.downloadDetailLabel.textColor = [NSColor secondaryLabelColor];
+    self.downloadDetailLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+
+    [self.rootView addSubview:self.activitySpinner];
     [self.rootView addSubview:self.statusLabel];
+    [self.rootView addSubview:self.progressPctLabel];
     [self.rootView addSubview:self.progressBar];
+    [self.rootView addSubview:self.downloadDetailLabel];
 
     // 7. Interactive SteamCMD PTY Input Box (never logged)
     self.ptyBox = [self makeCardBoxWithTitle:@"SteamCMD Interactive Prompt"];
@@ -1361,7 +1405,7 @@ didFinishDownloadingToURL:(NSURL *)location {
         y += 26.0 + 10.0;                     // Destination row
         y += 132.0 + 12.0;                    // Options box
     }
-    y += 40.0 + 10.0;                         // Progress
+    y += 58.0 + 10.0;                         // Progress + live download stats
     if (self.ptyVisible) y += 82.0 + 10.0;    // PTY box
     y += 28.0 + 16.0;                         // Bottom action bar
     return y;
@@ -1520,10 +1564,14 @@ didFinishDownloadingToURL:(NSURL *)location {
         y += 132.0 + 12.0;
     }
 
-    // 6. Progress
-    self.statusLabel.frame = NSMakeRect(padX, y, w, 18);
+    // 6. Progress + Activity Spinner + Live Download Stats
+    CGFloat spinOff = self.isRunning ? 22.0 : 0.0;
+    self.activitySpinner.frame = NSMakeRect(padX, y + 1, 16, 16);
+    self.progressPctLabel.frame = NSMakeRect(padX + w - 58, y, 58, 18);
+    self.statusLabel.frame = NSMakeRect(padX + spinOff, y, MAX(120, w - spinOff - 64), 18);
     self.progressBar.frame = NSMakeRect(padX, y + 22, w, 16);
-    y += 40.0 + 10.0;
+    self.downloadDetailLabel.frame = NSMakeRect(padX, y + 41, w, 16);
+    y += 58.0 + 10.0;
 
     // 7. Interactive SteamCMD PTY Input Box
     self.ptyBox.hidden = !self.ptyVisible;
@@ -2246,12 +2294,50 @@ didFinishDownloadingToURL:(NSURL *)location {
     else { self.optSteamIntegration.enabled = NO; self.optSteamCloud.enabled = NO; }
 
     self.ptyVisible = (running && usePTY);
+    if (running) {
+        self.runStartDate = [NSDate date];
+        self.currentDetailText = @"";
+        self.progressPctLabel.stringValue = @"";
+        [self.activitySpinner startAnimation:nil];
+        [self startElapsedTimer];
+        [self refreshDownloadDetailLabel];
+    } else {
+        [self stopElapsedTimer];
+        [self.activitySpinner stopAnimation:nil];
+    }
     if (self.ptyVisible) {
         self.ptyPromptLabel.stringValue = @"Enter Steam password or Steam Guard code when SteamCMD prompts (never logged):";
         self.ptySecureField.stringValue = @"";
         self.ptyPlainField.stringValue = @"";
     }
     [self relayoutAndResizeWindow:YES];
+}
+
+- (void)startElapsedTimer {
+    [self stopElapsedTimer];
+    __weak typeof(self) weakSelf = self;
+    self.elapsedTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull t) {
+        (void)t;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.isRunning) return;
+        [s refreshDownloadDetailLabel];
+    }];
+}
+
+- (void)stopElapsedTimer {
+    [self.elapsedTimer invalidate];
+    self.elapsedTimer = nil;
+}
+
+- (void)refreshDownloadDetailLabel {
+    if (!self.isRunning) return;
+    NSTimeInterval elapsed = self.runStartDate ? [[NSDate date] timeIntervalSinceDate:self.runStartDate] : 0.0;
+    NSString *elStr = [NSString stringWithFormat:@"Elapsed %@", F4FormatElapsed(elapsed)];
+    if (self.currentDetailText.length > 0) {
+        self.downloadDetailLabel.stringValue = [NSString stringWithFormat:@"%@  •  %@", self.currentDetailText, elStr];
+    } else {
+        self.downloadDetailLabel.stringValue = [NSString stringWithFormat:@"Working…  •  %@", elStr];
+    }
 }
 
 #pragma mark - MacBeth-Style Output Telemetry Parser
@@ -2308,10 +2394,18 @@ didFinishDownloadingToURL:(NSURL *)location {
                 } else {
                     self.progressBar.doubleValue = MAX(self.progressBar.doubleValue, basePct);
                 }
+                self.currentDetailText = msg;
+                self.progressPctLabel.stringValue = [NSString stringWithFormat:@"%.0f%%", self.progressBar.doubleValue];
                 self.statusLabel.stringValue = [NSString stringWithFormat:@"Step %ld/%ld — %@",
                                                 (long)self.currentStep, (long)self.totalSteps, msg];
+                [self refreshDownloadDetailLabel];
             }
         }
+        return;
+    }
+    if ([line hasPrefix:@"@@DL_DETAIL "]) {
+        self.currentDetailText = [line substringFromIndex:12];
+        [self refreshDownloadDetailLabel];
         return;
     }
     if ([line hasPrefix:@"@@DL_PROGRESS "]) {
@@ -2327,6 +2421,7 @@ didFinishDownloadingToURL:(NSURL *)location {
         if (pct < 0.0) {
             self.progressBar.indeterminate = YES;
             [self.progressBar startAnimation:nil];
+            self.progressPctLabel.stringValue = @"…";
             self.statusLabel.stringValue = (self.currentStep > 0)
                 ? [NSString stringWithFormat:@"Step %ld/%ld — %@", (long)self.currentStep, (long)self.totalSteps, msg] : msg;
         } else {
@@ -2338,11 +2433,16 @@ didFinishDownloadingToURL:(NSURL *)location {
             }
             [self.progressBar stopAnimation:nil];
             self.progressBar.indeterminate = NO;
-            self.progressBar.doubleValue = MIN(100.0, MAX(0.0, pct));
+            double clamped = MIN(100.0, MAX(0.0, pct));
+            self.progressBar.doubleValue = clamped;
+            self.progressPctLabel.stringValue = (clamped > 0.0 && clamped < 100.0)
+                ? [NSString stringWithFormat:@"%.1f%%", clamped]
+                : [NSString stringWithFormat:@"%.0f%%", clamped];
             self.statusLabel.stringValue = (self.currentStep > 0)
-                ? [NSString stringWithFormat:@"Step %ld/%ld — %@ (%.0f%%)", (long)self.currentStep, (long)self.totalSteps, msg, pct]
-                : [NSString stringWithFormat:@"%@ (%.0f%%)", msg, pct];
+                ? [NSString stringWithFormat:@"Step %ld/%ld — %@", (long)self.currentStep, (long)self.totalSteps, msg]
+                : msg;
         }
+        [self refreshDownloadDetailLabel];
         return;
     }
     if ([line hasPrefix:@"@@PROMPT "]) {
@@ -2364,8 +2464,11 @@ didFinishDownloadingToURL:(NSURL *)location {
             double stepSpan = (1.0 / (double)self.totalSteps) * 100.0;
             self.progressBar.indeterminate = NO;
             self.progressBar.doubleValue = stepStart + (subPct / 100.0) * stepSpan;
-            self.statusLabel.stringValue = [NSString stringWithFormat:@"Step %ld/%ld — Compiling native ARM64 engine & game code (%.0f%%)",
-                                            (long)self.currentStep, (long)self.totalSteps, subPct];
+            self.progressPctLabel.stringValue = [NSString stringWithFormat:@"%.0f%%", self.progressBar.doubleValue];
+            self.statusLabel.stringValue = [NSString stringWithFormat:@"Step %ld/%ld — Compiling native ARM64 engine & game code",
+                                            (long)self.currentStep, (long)self.totalSteps];
+            self.currentDetailText = [NSString stringWithFormat:@"f4_decomp compilation %.0f%% complete", subPct];
+            [self refreshDownloadDetailLabel];
         }
         return;
     }
@@ -2385,6 +2488,8 @@ didFinishDownloadingToURL:(NSURL *)location {
 
     if (self.activeTaskIsToolInstall) {
         self.progressBar.doubleValue = (exitCode == 0) ? 100.0 : 0.0;
+        self.progressPctLabel.stringValue = (exitCode == 0) ? @"100%" : @"";
+        self.downloadDetailLabel.stringValue = (exitCode == 0) ? @"Toolchain ready." : (cancelled ? @"Cancelled." : @"Tool install failed.");
         self.statusLabel.stringValue = (exitCode == 0) ? @"Homebrew tools installed successfully."
             : (cancelled ? @"Tool installation cancelled." : [NSString stringWithFormat:@"Tool install failed (exit %d).", exitCode]);
         [self checkToolchainAsync];
@@ -2392,11 +2497,16 @@ didFinishDownloadingToURL:(NSURL *)location {
     }
     if (cancelled) {
         self.statusLabel.stringValue = @"Installation stopped by user.";
+        self.progressPctLabel.stringValue = @"";
+        self.downloadDetailLabel.stringValue = @"Cancelled.";
         self.progressBar.doubleValue = 0.0;
         return;
     }
     if (exitCode == 0) {
         self.progressBar.doubleValue = 100.0;
+        self.progressPctLabel.stringValue = @"100%";
+        NSTimeInterval totalSecs = self.runStartDate ? [[NSDate date] timeIntervalSinceDate:self.runStartDate] : 0.0;
+        self.downloadDetailLabel.stringValue = [NSString stringWithFormat:@"Finished in %@", F4FormatElapsed(totalSecs)];
         if (self.completedOutputPath.length) {
             self.statusLabel.stringValue = [NSString stringWithFormat:@"Done! %@ is ready.", self.completedOutputPath.lastPathComponent];
             self.revealButton.hidden = NO;
@@ -2410,6 +2520,8 @@ didFinishDownloadingToURL:(NSURL *)location {
         NSString *msg = self.lastErrorMessage.length ? self.lastErrorMessage
             : [NSString stringWithFormat:@"Installer failed with exit code %d. Click Show Details for logs.", exitCode];
         self.statusLabel.stringValue = [NSString stringWithFormat:@"Error: %@", msg];
+        self.progressPctLabel.stringValue = @"";
+        self.downloadDetailLabel.stringValue = @"Failed — check Details log below.";
         [self setLogVisible:YES];
     }
 }
@@ -2524,12 +2636,26 @@ didFinishDownloadingToURL:(NSURL *)location {
     F4UpdateDownloader *dl = [[F4UpdateDownloader alloc] init];
     self.updateDownloader = dl;
     __weak typeof(self) weakSelf = self;
-    dl.progressBlock = ^(double f) {
+    dl.progressBlock = ^(double f, int64_t written, int64_t total) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (!s || !s.isUpdatingSelf) return;
             s.progressBar.indeterminate = (f < 0);
-            if (f >= 0) s.progressBar.doubleValue = MIN(100.0, f * 100.0);
+            if (f >= 0) {
+                double pct = MIN(100.0, f * 100.0);
+                s.progressBar.doubleValue = pct;
+                s.progressPctLabel.stringValue = [NSString stringWithFormat:@"%.1f%%", pct];
+            }
+            NSTimeInterval el = s.runStartDate ? MAX(0.25, [[NSDate date] timeIntervalSinceDate:s.runStartDate]) : 1.0;
+            int64_t bps = (int64_t)((double)written / el);
+            if (total > 0) {
+                s.currentDetailText = [NSString stringWithFormat:@"%@ / %@  •  %@/s",
+                                       F4FormatBytes(written), F4FormatBytes(total), F4FormatBytes(bps)];
+            } else {
+                s.currentDetailText = [NSString stringWithFormat:@"%@ downloaded  •  %@/s",
+                                       F4FormatBytes(written), F4FormatBytes(bps)];
+            }
+            [s refreshDownloadDetailLabel];
         });
     };
     dl.completionBlock = ^(NSString *path, NSString *errMsg) {
