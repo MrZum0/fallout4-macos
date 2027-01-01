@@ -306,7 +306,16 @@ fn mask_str(mask: u8) -> String {
     s
 }
 
-fn decode_operand(dwords: &[u32], idx: &mut usize) -> Option<DecodedOperand> {
+fn fmt_f32_imm(bits: u32) -> String {
+    let f = f32::from_bits(bits);
+    if f.is_finite() {
+        format!("{f:.6}f")
+    } else {
+        format!("as_type<float>(0x{bits:08x}u)")
+    }
+}
+
+fn decode_operand(dwords: &[u32], idx: &mut usize, max_temp: &mut usize) -> Option<DecodedOperand> {
     let tok = *dwords.get(*idx)?;
     *idx += 1;
 
@@ -359,7 +368,13 @@ fn decode_operand(dwords: &[u32], idx: &mut usize) -> Option<DecodedOperand> {
     let is_null = op_type == OPERAND_NULL;
 
     let base = match op_type {
-        OPERAND_TEMP => format!("r[{}].{swiz}", indices[0]),
+        OPERAND_TEMP => {
+            let r_idx = indices[0].min(255) as usize;
+            if r_idx + 1 > *max_temp {
+                *max_temp = r_idx + 1;
+            }
+            format!("r[{r_idx}].{swiz}")
+        }
         OPERAND_INPUT => format!("in_v[{}].{swiz}", indices[0]),
         OPERAND_OUTPUT => format!("out_o[{}]", indices[0]),
         OPERAND_OUTPUT_DEPTH => String::from("out_depth"),
@@ -380,17 +395,17 @@ fn decode_operand(dwords: &[u32], idx: &mut usize) -> Option<DecodedOperand> {
                 raw_u32 = w0;
                 *idx += 4;
                 format!(
-                    "float4({:.6}f, {:.6}f, {:.6}f, {:.6}f)",
-                    f32::from_bits(w0),
-                    f32::from_bits(w1),
-                    f32::from_bits(w2),
-                    f32::from_bits(w3)
+                    "float4({}, {}, {}, {})",
+                    fmt_f32_imm(w0),
+                    fmt_f32_imm(w1),
+                    fmt_f32_imm(w2),
+                    fmt_f32_imm(w3)
                 )
             } else {
                 let w0 = *dwords.get(*idx)?;
                 raw_u32 = w0;
                 *idx += 1;
-                format!("float4({:.6}f)", f32::from_bits(w0))
+                format!("float4({})", fmt_f32_imm(w0))
             }
         }
         _ => String::from("float4(0.0f)"),
@@ -436,7 +451,7 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
         let pad = "    ".repeat(indent);
 
         if opcode == OP_DCL_TEMPS && dwords.len() >= 2 {
-            temp_count = (dwords[1] as usize).clamp(1, 64);
+            temp_count = temp_count.max((dwords[1] as usize).clamp(1, 256));
             continue;
         }
 
@@ -477,7 +492,7 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
         match opcode {
             OP_MOV => {
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     emit_assign(&mut body, &dst, s0.expr, &mut writes_depth);
                 }
@@ -489,19 +504,19 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                     _ => "/",
                 };
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(&mut body, &dst, format!("({} {sym} {})", s0.expr, s1.expr), &mut writes_depth);
                 }
             }
             OP_MAD => {
                 if let (Some(dst), Some(s0), Some(s1), Some(s2)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -518,9 +533,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                     _ => "",
                 };
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -533,9 +548,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             OP_MIN | OP_MAX => {
                 let f = if opcode == OP_MIN { "min" } else { "max" };
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(&mut body, &dst, format!("{f}({}, {})", s0.expr, s1.expr), &mut writes_depth);
                 }
@@ -557,23 +572,23 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                     _ => "dfdy",
                 };
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     emit_assign(&mut body, &dst, format!("{f}({})", s0.expr), &mut writes_depth);
                 }
             }
             OP_RCP => {
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     emit_assign(&mut body, &dst, format!("(float4(1.0f) / ({}))", s0.expr), &mut writes_depth);
                 }
             }
             OP_SINCOS => {
                 if let (Some(d_sin), Some(d_cos), Some(s0)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     if !d_sin.is_null {
                         emit_assign(&mut body, &d_sin, format!("sin({})", s0.expr), &mut writes_depth);
@@ -591,9 +606,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                     _ => "!=",
                 };
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -605,10 +620,10 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_MOVC => {
                 if let (Some(dst), Some(c), Some(a), Some(b)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -625,9 +640,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                     _ => "^",
                 };
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -642,16 +657,16 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_NOT => {
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     emit_assign(&mut body, &dst, format!("as_type<float4>(~as_type<uint4>({}))", s0.expr), &mut writes_depth);
                 }
             }
             OP_IADD | OP_ISHL | OP_ISHR | OP_USHR | OP_IMIN | OP_IMAX | OP_UMIN | OP_UMAX => {
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     let expr = match opcode {
                         OP_IADD => format!("as_type<float4>(as_type<int4>({}) + as_type<int4>({}))", s0.expr, s1.expr),
@@ -668,10 +683,10 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_IMUL => {
                 if let (Some(d_hi), Some(d_lo), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     if !d_lo.is_null {
                         emit_assign(&mut body, &d_lo, format!("as_type<float4>(as_type<int4>({}) * as_type<int4>({}))", s0.expr, s1.expr), &mut writes_depth);
@@ -683,10 +698,10 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_IMAD => {
                 if let (Some(dst), Some(s0), Some(s1), Some(s2)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -698,16 +713,16 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_INEG => {
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     emit_assign(&mut body, &dst, format!("as_type<float4>(-as_type<int4>({}))", s0.expr), &mut writes_depth);
                 }
             }
             OP_IEQ | OP_INE | OP_IGE | OP_ILT | OP_UGE | OP_ULT => {
                 if let (Some(dst), Some(s0), Some(s1)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     let (ty, op) = match opcode {
                         OP_IEQ => ("int4", "=="),
@@ -728,7 +743,7 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             OP_ITOF | OP_UTOF | OP_FTOI | OP_FTOU | OP_COUNTBITS | OP_BFREV | OP_FIRSTBIT_LO
             | OP_FIRSTBIT_HI | OP_F32TOF16 | OP_F16TOF32 => {
                 if let (Some(dst), Some(s0)) =
-                    (decode_operand(&dwords, &mut oi), decode_operand(&dwords, &mut oi))
+                    (decode_operand(&dwords, &mut oi, &mut temp_count), decode_operand(&dwords, &mut oi, &mut temp_count))
                 {
                     let expr = match opcode {
                         OP_ITOF => format!("float4(as_type<int4>({}))", s0.expr),
@@ -747,10 +762,10 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_SAMPLE => {
                 if let (Some(dst), Some(coord), Some(res), Some(samp)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -762,11 +777,11 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_SAMPLE_L | OP_SAMPLE_B => {
                 if let (Some(dst), Some(coord), Some(res), Some(samp), Some(lod)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     let arg = if opcode == OP_SAMPLE_L {
                         format!("level(({}).x)", lod.expr)
@@ -783,12 +798,12 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_SAMPLE_D => {
                 if let (Some(dst), Some(coord), Some(res), Some(samp), Some(dx), Some(dy)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -804,11 +819,11 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             OP_SAMPLE_C | OP_SAMPLE_C_LZ => {
                 // Shadow cascade PCF comparison sampling
                 if let (Some(dst), Some(coord), Some(res), Some(samp), Some(refv)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -823,9 +838,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_LD | OP_LD_UAV_TYPED => {
                 if let (Some(dst), Some(coord), Some(res)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -837,9 +852,9 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_RESINFO => {
                 if let (Some(dst), Some(_mip), Some(res)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
                     emit_assign(
                         &mut body,
@@ -851,43 +866,47 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
             }
             OP_LD_STRUCTURED => {
                 if let (Some(dst), Some(elem), Some(_off), Some(buf)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
-                    emit_assign(
-                        &mut body,
-                        &dst,
-                        format!("{}[as_type<uint4>({}).x]", buf.expr, elem.expr),
-                        &mut writes_depth,
-                    );
+                    let expr = if buf.expr.starts_with("tex") {
+                        format!("{}.read(uint2(as_type<uint4>({}).x, 0u))", buf.expr, elem.expr)
+                    } else {
+                        format!("{}[as_type<uint4>({}).x]", buf.expr, elem.expr)
+                    };
+                    emit_assign(&mut body, &dst, expr, &mut writes_depth);
                 }
             }
             OP_STORE_STRUCTURED => {
                 if let (Some(dst), Some(elem), Some(_off), Some(val)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
-                    let _ = writeln!(body, "{pad}{}[as_type<uint4>({}).x] = {};", dst.expr, elem.expr, val.expr);
+                    if !dst.expr.starts_with("tex") {
+                        let _ = writeln!(body, "{pad}{}[as_type<uint4>({}).x] = {};", dst.expr, elem.expr, val.expr);
+                    }
                 }
             }
             OP_STORE_UAV_TYPED => {
                 if let (Some(dst), Some(coord), Some(val)) = (
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
-                    decode_operand(&dwords, &mut oi),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
+                    decode_operand(&dwords, &mut oi, &mut temp_count),
                 ) {
-                    let _ = writeln!(body, "{pad}{}[as_type<uint4>({}).x] = {};", dst.expr, coord.expr, val.expr);
+                    if !dst.expr.starts_with("tex") {
+                        let _ = writeln!(body, "{pad}{}[as_type<uint4>({}).x] = {};", dst.expr, coord.expr, val.expr);
+                    }
                 }
             }
             OP_SYNC => {
                 let _ = writeln!(body, "{pad}threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);");
             }
             OP_DISCARD => {
-                if let Some(cond) = decode_operand(&dwords, &mut oi) {
+                if let Some(cond) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let nz = ((tok >> 18) & 1) != 0;
                     let cmp = if nz { "!= 0u" } else { "== 0u" };
                     let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) discard_fragment();", cond.expr);
@@ -896,7 +915,7 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                 }
             }
             OP_IF => {
-                if let Some(cond) = decode_operand(&dwords, &mut oi) {
+                if let Some(cond) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let nz = ((tok >> 18) & 1) != 0;
                     let cmp = if nz { "!= 0u" } else { "== 0u" };
                     let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) {{", cond.expr);
@@ -919,13 +938,13 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                 indent += 1;
             }
             OP_SWITCH => {
-                if let Some(sel) = decode_operand(&dwords, &mut oi) {
+                if let Some(sel) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let _ = writeln!(body, "{pad}switch (as_type<int4>({}).x) {{", sel.expr);
                     indent += 1;
                 }
             }
             OP_CASE => {
-                if let Some(val) = decode_operand(&dwords, &mut oi) {
+                if let Some(val) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let _ = writeln!(body, "{pad}case {}:", val.raw_u32 as i32);
                 }
             }
@@ -936,7 +955,7 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                 let _ = writeln!(body, "{pad}break;");
             }
             OP_BREAKC => {
-                if let Some(cond) = decode_operand(&dwords, &mut oi) {
+                if let Some(cond) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let nz = ((tok >> 18) & 1) != 0;
                     let cmp = if nz { "!= 0u" } else { "== 0u" };
                     let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) break;", cond.expr);
@@ -946,24 +965,32 @@ fn translate_instructions(tokens: &[u8]) -> (usize, bool, String) {
                 let _ = writeln!(body, "{pad}continue;");
             }
             OP_CONTINUEC => {
-                if let Some(cond) = decode_operand(&dwords, &mut oi) {
+                if let Some(cond) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let nz = ((tok >> 18) & 1) != 0;
                     let cmp = if nz { "!= 0u" } else { "== 0u" };
                     let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) continue;", cond.expr);
                 }
             }
             OP_RETC => {
-                if let Some(cond) = decode_operand(&dwords, &mut oi) {
+                if let Some(cond) = decode_operand(&dwords, &mut oi, &mut temp_count) {
                     let nz = ((tok >> 18) & 1) != 0;
                     let cmp = if nz { "!= 0u" } else { "== 0u" };
-                    let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) {{ break; }}", cond.expr);
+                    let _ = writeln!(body, "{pad}if (as_type<uint4>({}).x {cmp}) {{ /* retc */ }}", cond.expr);
                 }
             }
             OP_RET => {
-                break;
+                if indent == 1 {
+                    break;
+                }
             }
             _ => {}
         }
+    }
+
+    while indent > 1 {
+        indent -= 1;
+        let p = "    ".repeat(indent);
+        let _ = writeln!(body, "{p}}}");
     }
 
     (temp_count, writes_depth, body)
@@ -1016,13 +1043,14 @@ pub fn translate_dxbc_to_msl(
             msl.push_str("};\n\nstruct VSOut {\n");
             let mut has_pos = false;
             for (i, el) in parsed.outputs.iter().enumerate() {
-                if el.semantic.eq_ignore_ascii_case("SV_Position")
-                    || el.semantic.eq_ignore_ascii_case("POSITION")
+                if !has_pos
+                    && (el.semantic.eq_ignore_ascii_case("SV_Position")
+                        || (el.semantic.eq_ignore_ascii_case("POSITION") && el.semantic_index == 0))
                 {
                     let _ = writeln!(msl, "    float4 o{i} [[position]];");
                     has_pos = true;
                 } else {
-                    let _ = writeln!(msl, "    float4 o{i} [[user(loc{})]];", el.register);
+                    let _ = writeln!(msl, "    float4 o{i} [[user(loc{i})]];");
                 }
             }
             if !has_pos {
@@ -1113,13 +1141,14 @@ pub fn translate_dxbc_to_msl(
             msl.push_str("struct PSIn {\n");
             let mut has_pos = false;
             for (i, el) in parsed.inputs.iter().enumerate() {
-                if el.semantic.eq_ignore_ascii_case("SV_Position")
-                    || el.semantic.eq_ignore_ascii_case("POSITION")
+                if !has_pos
+                    && (el.semantic.eq_ignore_ascii_case("SV_Position")
+                        || (el.semantic.eq_ignore_ascii_case("POSITION") && el.semantic_index == 0))
                 {
                     let _ = writeln!(msl, "    float4 v{i} [[position]];");
                     has_pos = true;
                 } else {
-                    let _ = writeln!(msl, "    float4 v{i} [[user(loc{})]];", el.register);
+                    let _ = writeln!(msl, "    float4 v{i} [[user(loc{i})]];");
                 }
             }
             if !has_pos {

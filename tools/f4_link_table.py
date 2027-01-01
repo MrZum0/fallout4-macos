@@ -111,6 +111,9 @@ F4_PE_IAT_THUNKS: dict[str, str] = {
     'f4mangled__Allocate_MemoryManager__QEAAPEAX_KI_N_Z': '_f4fn_141b0efd0',
     'f4mangled__GetThreadScrapHeap_MemoryManager__QEAAPEAVScrapHeap__XZ': '_f4fn_141b0e470',
     'f4mangled__InsertUninitialized_BSTArrayBase__QEAA_NAEBUIAllocatorFunctor_1_PEAXIII_Z': '_f4fn_141b10e10',
+    'f4mangled__AddUninitialized_BSTArrayBase__QEAAIAEAUIAllocatorFunctor_1_II_Z': '_f4fn_141b10d80',
+    'f4mangled__AddUninitialized_BSTArrayBase__QEAAIAEBUIAllocatorFunctor_1_II_Z': '_f4fn_141b10d80',
+    'f4mangled__Lock_BSSpinLock__QEAAXPEBD_Z': '_f4fn_1400244d0',
     'f4mangled__CreateDuplicateForm_TESForm__UEAAPEAV1__NPEAV__BSTHashMap_PEAVTESForm__PEAV1_UBSTDefaultScatterTable_____Z': '_f4fn_140152600',
     'f4mangled__GetTextForParsedSubTag_TESForm__UEBAPEBDAEBVBSFixedString___Z': '_f4fn_140154510',
     'f4mangled__decomposeRestAxis_hkQuaternionf__QEBAXAEBVhkVector4f__AEAV1_AEAVhkSimdFloat32___Z': '_f4fn_14169afc0',
@@ -122,13 +125,44 @@ F4_PE_IAT_THUNKS: dict[str, str] = {
     'f4mangled__Reallocate___BSTArrayAllocatorFunctor_V__BSTSmallArrayHeapAllocator__0CE_____UEAA_NIIIII_Z': '_f4fn_141afa190',
     'f4mangled__ScatterFree_f4m_142821d20__YAXPEAX_Z': '_f4fn_142821d20',
     'f4mangled__UpdateInitState_MemoryManager__KAXPEADPEAI_Z': '_f4fn_141b0f450',
-    # MSVC global operator new / delete / new[] / delete[]
-    'f4mangled___2_YAPEAX_K_Z': '_malloc',
-    'f4mangled___3_YAXPEAX_Z': '_free',
-    'f4mangled___3_YAXPEAX_K_Z': '_free',
-    'f4mangled____U_YAPEAX_K_Z': '_malloc',
-    'f4mangled____V_YAXPEAX_Z': '_free',
-    'f4mangled____V_YAXPEAX_K_Z': '_free',
+    # MSVC global operator new / delete / new[] / delete[] -> Fallout 4's real MemoryManager
+    # (0x1400030d0 / 0x140003110) so std::string/std::vector match engine MemoryManager frees!
+    'f4mangled___2_YAPEAX_K_Z': '_f4fn_1400030d0',
+    'f4mangled___3_YAXPEAX_Z': '_f4fn_140003110',
+    'f4mangled___3_YAXPEAX_K_Z': '_f4fn_140003110',
+    'f4mangled____U_YAPEAX_K_Z': '_f4fn_1400030d0',
+    'f4mangled____V_YAXPEAX_Z': '_f4fn_140003110',
+    'f4mangled____V_YAXPEAX_K_Z': '_f4fn_140003110',
+    # Unmangled C libpng & Expat cross-unit refs from src/vs2010/f4c_*.c
+    'png_chunk_warning': '_f4fn_14245fb00',
+    'png_destroy_struct': '_f4fn_142479660',
+    'XML_Parse': '_f4fn_14235a760',
+    'f4mangled__GetStream_BSResourceStreamParser__UEBAPEAVNiBinaryStream__XZ': '_f4fn_1429771b0',
+    'f4mangled__BufferStream___BSStreamParser_D_f4m_1421113e0__QEAA_NXZ': '_f4fn_142112f20',
+    'f4mangled__BufferStream___BSStreamParser__W__AEAA_NXZ': '_f4fn_1422e7870',
+    'f4mangled__IsEmpty_ShapeDataInterface_Render_Scaleform__UEBA_NXZ': '_f4fn_1420b3780',
+    'f4mangled__GetFillStyleCount_ConstShapeNoStyles_GFx_Scaleform__UEBAIXZ': '_f4fn_1421f9e00',
+    'f4mangled__GetStrokeStyleCount_ConstShapeNoStyles_GFx_Scaleform__UEBAIXZ': '_f4fn_1421fb930',
+    'f4mangled__GetFillStyle_ConstShapeNoStyles_GFx_Scaleform__UEBAXIPEAUFillStyleType_Render_3__Z': '_f4fn_1421f9df0',
+    'f4mangled__GetStrokeStyle_ConstShapeNoStyles_GFx_Scaleform__UEBAXIPEAUStrokeStyleType_Render_3__Z': '_f4fn_1421fb920',
+    'f4mangled__GetStartingPos_ShapeDataBase_GFx_Scaleform__UEBAIXZ': '_f4fn_142136150',
+    'f4mangled__Rewind_ShapeDataInterface_Render_Scaleform__UEBAXXZ': '_f4fn_1420cd1f0',
+    'f4mangled__ReadPathInfo_ShapeDataBase_GFx_Scaleform__UEBA_AW4ShapePathType_Render_3_PEAUShapePosInfo_53_PEAMPEAI_Z': '_f4fn_14231d210',
+    'f4mangled__ReadEdge_ShapeDataBase_GFx_Scaleform__UEBA_AW4PathEdgeType_Render_3_PEAUShapePosInfo_53_PEAM_Z': '_f4fn_14231c1f0',
+    'f4mangled__SkipPathData_ShapeDataInterface_Render_Scaleform__UEBAXPEAUShapePosInfo_23__Z': '_f4fn_1420d5f50',
+    'f4mangled__GetBoundsLocal_ShapeDataBase_GFx_Scaleform__UEBA_AV__Rect_M_Render_3_XZ': '_f4fn_142135f20',
+    'f4mangled__SetBoundsLocal_ShapeDataBase_GFx_Scaleform__UEAAXAEBV__Rect_M_Render_3__Z': '_f4fn_142137130',
+    'f4mangled__GetRectBoundsLocal_ShapeDataBase_GFx_Scaleform__UEBA_AV__Rect_M_Render_3_XZ': '_f4fn_142136100',
+    'f4mangled__SetRectBoundsLocal_ShapeDataBase_GFx_Scaleform__UEAAXAEBV__Rect_M_Render_3__Z': '_f4fn_142137230',
+    'f4mangled__Read_ConstShapeNoStyles_GFx_Scaleform__UEAA_NPEAVLoadProcess_23_W4TagType_23_I_N_Z': '_f4fn_14231ab40',
+    'f4mangled___1RefCountImplCore_Scaleform__UEAA_XZ': '_f4_sf_noop',
+    'f4mangled__Destruct___ConstructorMov_UAdvanceEntry_FontData_GFx_Scaleform___Scaleform__SAXPEAUAdvanceEntry_FontData_GFx_2__Z': '_f4_sf_noop',
+    'f4mangled__CheckExpand___HashSetBase_PEAVResource_GFx_Scaleform__UResourcePtrHashFunc_ResourceLib_23_U4523_U__AllocatorGH_PEAVReso': '_f4_sf_resourcelib_pinset_check_expand',
+    'f4mangled__SetCachedHash___HashsetEntry_PEAVResource_GFx_Scaleform__UResourcePtrHashFunc_ResourceLib_23__Scaleform__QEAAX_K_Z': '_f4_sf_noop',
+    'f4mangled__Get_FallbackInner_1421016c0_Scaleform_f4m_1421016c0__UEAAPEAUResource_1421016c0_23_H_Z': '_f4_sf_statebag_vcall_get',
+    'f4mangled__DAT_141615900_pow2__YAII_Z': '_f4_dat_141615900_pow2',
+    'f4mangled__DAT_141615900_scrap__YAPEAXPEAVScrapHeap___K_Z': '_f4_dat_141615900_scrap',
+    'f4mangled__DAT_141616a60_scrapfree__YAXPEAVScrapHeap__PEAX_Z': '_f4_dat_141616a60_scrapfree',
 }
 
 # Match MSVC static data globals (@@2/@@3/@@4/??_7/??_R) while excluding global/member
@@ -175,7 +209,7 @@ def collect_unresolved_f4_symbols(
             data_syms.append(sym)
         elif sym.startswith('f4_winimp_'):
             winimp_syms.append(sym)
-        elif sym.startswith(('f4fn_', 'f4sym_', 'f4mangled_')):
+        elif sym.startswith(('f4fn_', 'f4sym_', 'f4mangled_', 'png_', 'XML_')):
             fn_syms.append(sym)
     return (defined, data_syms, tls_syms, fn_syms, winimp_syms)
 
@@ -263,18 +297,126 @@ def generate_link_table(manifest: dict, out_c: Path, archive_path: Path | None =
                 )
 
     if fn_syms:
-        thunk_syms = [
-            s for s in fn_syms
-            if (s in F4_PE_IAT_THUNKS and (not F4_PE_IAT_THUNKS[s].startswith('_f4fn_') or F4_PE_IAT_THUNKS[s][1:] in defined_syms))
-            or (s.startswith('f4mangled__ScatterAlloc_') and s.endswith('__YAPEAX_K_Z'))
-        ]
-        mangled_data_syms = [s for s in fn_syms if s not in thunk_syms and s.startswith('f4mangled_') and RE_MANGLED_DATA.search(s)]
-        stub_syms = [s for s in fn_syms if s not in thunk_syms and s not in mangled_data_syms]
+        fallback_alloc_thunks = {
+            'f4mangled___2_YAPEAX_K_Z': '_malloc',
+            'f4mangled___3_YAXPEAX_Z': '_free',
+            'f4mangled___3_YAXPEAX_K_Z': '_free',
+            'f4mangled____U_YAPEAX_K_Z': '_malloc',
+            'f4mangled____V_YAXPEAX_Z': '_free',
+            'f4mangled____V_YAXPEAX_K_Z': '_free',
+        }
+        def _resolve_thunk_target(sym: str) -> str | None:
+            if sym in F4_PE_IAT_THUNKS:
+                tgt = F4_PE_IAT_THUNKS[sym]
+                if not tgt.startswith('_f4fn_') or tgt[1:] in defined_syms:
+                    return tgt
+                if sym in fallback_alloc_thunks:
+                    return fallback_alloc_thunks[sym]
+                return None
+            if sym in fallback_alloc_thunks:
+                return fallback_alloc_thunks[sym]
+            if sym.startswith('f4mangled__ScatterAlloc_') and sym.endswith('__YAPEAX_K_Z'):
+                return '_f4_shim_scatter_alloc'
+            if sym.startswith('f4mangled___0AllocInfo_Scaleform') and sym.endswith('__QEAA_IPEBDI_Z'):
+                return '_f4_sf_alloc_info_ctor'
+            if '_Memory_Scaleform' in sym:
+                if sym.startswith('f4mangled__AllocAutoHeap_Memory_Scaleform'):
+                    return '_f4_sf_alloc_auto_heap' if 'AllocInfo' in sym else '_f4_sf_alloc_auto_heap_noinfo'
+                if sym.startswith('f4mangled__AllocInHeap_Memory_Scaleform'):
+                    return '_f4_sf_alloc_in_heap' if 'AllocInfo' in sym else '_f4_sf_alloc_in_heap_noinfo'
+                if sym.startswith('f4mangled__Alloc_Memory_Scaleform'):
+                    return '_f4_sf_alloc' if 'AllocInfo' in sym else '_f4_sf_alloc_noinfo'
+                if sym.startswith('f4mangled__Realloc_Memory_Scaleform'):
+                    return '_f4_sf_realloc'
+                if sym.startswith('f4mangled__Free_Memory_Scaleform'):
+                    return '_f4_sf_free'
+            if '_AllocatorBase' in sym and 'Scaleform' in sym:
+                if sym.startswith('f4mangled__Alloc___AllocatorBaseLH_'):
+                    return '_f4_sf_alloc_auto_heap_noinfo'
+                if sym.startswith('f4mangled__Alloc___AllocatorBaseDH_'):
+                    return '_f4_sf_alloc_in_heap_noinfo'
+                if sym.startswith('f4mangled__Alloc___AllocatorBaseGH_'):
+                    return '_f4_sf_alloc_gh'
+                if sym.startswith('f4mangled__Realloc___AllocatorBase'):
+                    return '_f4_sf_realloc'
+                if sym.startswith('f4mangled__Free___AllocatorBase'):
+                    return '_f4_sf_free'
+            if sym.startswith('f4mangled__SetMenuAndType_UIMessage_'):
+                return '_f4fn_142050280' if 'f4fn_142050280' in defined_syms else None
+            if 'BSTArrayAllocatorFunctor' in sym:
+                if 'BSTSmallArrayHeapAllocator' in sym:
+                    if sym.startswith(('f4mangled__Allocate___BSTArrayAllocatorFunctor_', 'f4mangled__Reserve___BSTArrayAllocatorFunctor_')):
+                        return '_f4_bst_small_alloc'
+                    if sym.startswith(('f4mangled__Reallocate___BSTArrayAllocatorFunctor_', 'f4mangled__Resize___BSTArrayAllocatorFunctor_')):
+                        return '_f4_bst_small_realloc'
+                    if sym.startswith('f4mangled__Deallocate___BSTArrayAllocatorFunctor_'):
+                        return '_f4_bst_small_dealloc'
+                elif 'BSTArrayHeapAllocator' in sym:
+                    if sym.startswith(('f4mangled__Allocate___BSTArrayAllocatorFunctor_', 'f4mangled__Reserve___BSTArrayAllocatorFunctor_')):
+                        return '_f4_bst_heap_alloc'
+                    if sym.startswith(('f4mangled__Reallocate___BSTArrayAllocatorFunctor_', 'f4mangled__Resize___BSTArrayAllocatorFunctor_')):
+                        return '_f4_bst_heap_realloc'
+                    if sym.startswith('f4mangled__Deallocate___BSTArrayAllocatorFunctor_'):
+                        return '_f4_bst_heap_dealloc'
+            if sym.startswith('f4mangled__Reserve___ArrayDataBase_V__RangeData_V__Ptr_VTextFormat_'):
+                return '_f4fn_14227fa10'
+            if sym == 'f4mangled__BernsteinHashFunctionCIS_String_Scaleform__SA_KPEBX_K1_Z':
+                return '_f4fn_142124630'
+            if sym == 'f4mangled__SFtowlower_Scaleform__YA_W_W_Z':
+                return '_towlower'
+            if sym.startswith('f4mangled__GetStateAddRef_StateBag_'):
+                return '_f4_sf_statebag_vcall_get'
+            if sym.startswith('f4mangled__FindSlotValues_Slots_AS3_GFx_Scaleform_'):
+                return '_f4fn_14209c690'
+            if sym.startswith('f4mangled__IsEmpty___Hashset') and 'Scaleform' in sym:
+                return '_f4_sf_hashset_entry_is_empty'
+            if sym.startswith('f4mangled__SetCachedHash___HashsetCached') and 'Scaleform' in sym:
+                return '_f4_sf_hashset_entry_set_cached_hash'
+            if sym.startswith('f4mangled__GetCachedHash___HashsetCached') and 'Scaleform' in sym:
+                return '_f4_sf_hashset_entry_get_cached_hash'
+            if sym.startswith('f4mangled__Clear___Hashset') and 'Scaleform' in sym:
+                return '_f4_sf_hashset_entry_clear'
+            if sym.startswith('f4mangled__CheckExpand___HashSetBase_UNodePtr_FontManager_GFx_Scaleform__'):
+                return '_f4_sf_fontmgr_check_expand'
+            if sym == 'f4mangled__GetSize_String_Scaleform__QEBA_KXZ':
+                return '_f4_sf_string_get_size'
+            if sym == 'f4mangled__ToCStr_String_Scaleform__QEBAPEBDXZ':
+                return '_f4_sf_string_to_cstr'
+            if sym == 'f4mangled___0NoCaseKey_String_Scaleform__QEAA_AEBV12__Z':
+                return '_f4_sf_nocasekey_ctor'
+            if sym.startswith('f4mangled__CheckExpand___HashSetBase_PEAVResource_GFx_Scaleform__'):
+                return '_f4_sf_resourcelib_pinset_check_expand'
+            if sym.startswith('f4mangled__GetStatesAddRef_StateBag_GFx_Scaleform_'):
+                return '_f4_sf_statebag_vcall_get_states'
+            if sym.startswith('f4mangled___0EntryData_ContextImpl_Render_Scaleform'):
+                return '_f4_sf_entry_data_ctor'
+            if sym.startswith('f4mangled___3__RefCountBaseStatImpl_') and 'Scaleform' in sym:
+                return '_f4_sf_free'
+            if sym.startswith('f4mangled__IsMovable___ConstructorMov_') and sym.endswith('__SA_NXZ'):
+                return '_f4_sf_return_true'
+            if sym in (
+                'f4mangled__Destruct___ConstructorMov_D_Scaleform__SAXPEAD_Z',
+                'f4mangled__Destruct___ConstructorMov_H_Scaleform__SAXPEAH_Z',
+                'f4mangled__Destruct___ConstructorMov_J_Scaleform__SAXPEAJ_Z',
+                'f4mangled__Destruct___ConstructorMov_K_Scaleform__SAXPEAK_Z',
+                'f4mangled__Destruct___ConstructorMov_N_Scaleform__SAXPEAN_Z',
+            ):
+                return '_f4_sf_noop'
+            return None
+
+        thunk_map: dict[str, str] = {}
+        for s in fn_syms:
+            tgt = _resolve_thunk_target(s)
+            if tgt:
+                thunk_map[s] = tgt
+        thunk_syms = list(thunk_map.keys())
+        mangled_data_syms = [s for s in fn_syms if s not in thunk_map and s.startswith('f4mangled_') and RE_MANGLED_DATA.search(s)]
+        stub_syms = [s for s in fn_syms if s not in thunk_map and s not in mangled_data_syms]
         if thunk_syms:
             lines.append('')
             lines.append('/* Zero-overhead ARM64 tail-branch bindings for Fallout4.exe 1.10.163 IAT thunks & aliases */')
             for sym in thunk_syms:
-                tgt = F4_PE_IAT_THUNKS.get(sym, '_f4_shim_scatter_alloc')
+                tgt = thunk_map[sym]
                 lines.append(
                     f'__asm__(".text\\n.globl _{sym}\\n.weak_definition _{sym}\\n.p2align 2\\n'
                     f'_{sym}:\\n  b {tgt}\\n");'
@@ -288,10 +430,17 @@ def generate_link_table(manifest: dict, out_c: Path, archive_path: Path | None =
             lines.append('')
             lines.append('/* Weak cross-unit stubs for uncompiled functions (overridden when full tree is linked) */')
             for sym in stub_syms:
-                lines.append(
-                    f'__attribute__((weak)) uint64_t {sym}(void) {{ '
-                    f'static int _l = 0; f4_log_missing_stub("f4_decomp fn", "{sym}", &_l); return 0; }}'
-                )
+                if sym.startswith('f4mangled___0') or sym.startswith('f4mangled____G'):
+                    # MSVC C++ constructors (??0) and scalar deleting dtors (??_G) MUST return `this` in x0!
+                    lines.append(
+                        f'__attribute__((weak)) uint64_t {sym}(uint64_t self) {{ '
+                        f'static int _l = 0; f4_log_missing_stub("f4_decomp fn", "{sym}", &_l); return self; }}'
+                    )
+                else:
+                    lines.append(
+                        f'__attribute__((weak)) uint64_t {sym}(void) {{ '
+                        f'static int _l = 0; f4_log_missing_stub("f4_decomp fn", "{sym}", &_l); return 0; }}'
+                    )
 
     lines.append('')
     lines.append('static const F4NativeFnEntry g_f4_native_fns[] = {')

@@ -93,6 +93,24 @@ static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
                     (unsigned long long)uc->uc_mcontext->__ss.__x[3],
                     (unsigned long long)uc->uc_mcontext->__ss.__x[8],
                     (unsigned long long)uc->uc_mcontext->__ss.__sp);
+            /* Scan saved LR slots on stack for f4fn_/f4mangled_ symbols (MSVC IR omits Darwin FP chains) */
+            const uintptr_t *sp_p = (const uintptr_t *)(uintptr_t)uc->uc_mcontext->__ss.__sp;
+            int found_bt = 0;
+            fprintf(stderr, "[MacFO4 STACK] ");
+            for (int si = 0; si < 384 && found_bt < 16; ++si) {
+                uintptr_t cand = sp_p[si];
+                if (cand < 0x100000000ULL || (cand & 3u) != 0) continue;
+                Dl_info sdli;
+                memset(&sdli, 0, sizeof(sdli));
+                if (dladdr((const void *)cand, &sdli) && sdli.dli_sname &&
+                    (strncmp(sdli.dli_sname, "f4fn_", 5) == 0 || strncmp(sdli.dli_sname, "f4mangled_", 10) == 0)) {
+                    fprintf(stderr, "%s%s+0x%llx", found_bt ? " <- " : "",
+                            sdli.dli_sname,
+                            sdli.dli_saddr ? (unsigned long long)(cand - (uintptr_t)sdli.dli_saddr) : 0ULL);
+                    found_bt++;
+                }
+            }
+            fprintf(stderr, "\n");
         }
 #endif
         if (pc_va) {

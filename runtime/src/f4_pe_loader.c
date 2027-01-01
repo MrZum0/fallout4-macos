@@ -2,6 +2,8 @@
 #include "f4_f4se.h"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -70,6 +72,153 @@ uint8_t *g_f4_pe_base = NULL;
 static size_t g_pe_mapped_len = 0;
 static F4PeImageInfo g_pe_info;
 
+#define F4_MAX_ADJ_THUNKS 4096u
+typedef struct F4AdjThunkEntry {
+    uint64_t offset;
+    void *target;
+} F4AdjThunkEntry;
+F4AdjThunkEntry g_f4_adj_thunks[F4_MAX_ADJ_THUNKS];
+static uint32_t g_f4_adj_thunk_count = 0;
+
+#if defined(__aarch64__) && defined(__APPLE__)
+extern const uint8_t f4_adj_thunk_stubs[];
+__asm__(
+    ".section __TEXT,__text,regular,pure_instructions\n"
+    ".p2align 4\n"
+    "_f4_adj_thunk_dispatch:\n"
+    "  adrp x17, _g_f4_adj_thunks@PAGE\n"
+    "  add  x17, x17, _g_f4_adj_thunks@PAGEOFF\n"
+    "  add  x17, x17, x16, lsl #4\n"
+    "  ldp  x16, x17, [x17]\n"
+    "  sub  x0, x0, x16\n"
+    "  br   x17\n"
+    ".p2align 3\n"
+    "_f4_adj_thunk_stubs:\n"
+    ".set _f4_adj_i, 0\n"
+    ".rept 4096\n"
+    "  movz x16, #_f4_adj_i\n"
+    "  b    _f4_adj_thunk_dispatch\n"
+    ".set _f4_adj_i, _f4_adj_i + 1\n"
+    ".endr\n"
+);
+
+static void *f4_alloc_adj_thunk(uint64_t offset, void *target) {
+    if (!target) return NULL;
+    for (uint32_t i = 0; i < g_f4_adj_thunk_count; ++i) {
+        if (g_f4_adj_thunks[i].offset == offset && g_f4_adj_thunks[i].target == target) {
+            return (void *)(uintptr_t)(f4_adj_thunk_stubs + (size_t)i * 8u);
+        }
+    }
+    if (g_f4_adj_thunk_count >= F4_MAX_ADJ_THUNKS) return NULL;
+    uint32_t idx = g_f4_adj_thunk_count++;
+    g_f4_adj_thunks[idx].offset = offset;
+    g_f4_adj_thunks[idx].target = target;
+    return (void *)(uintptr_t)(f4_adj_thunk_stubs + (size_t)idx * 8u);
+}
+#else
+static void *f4_alloc_adj_thunk(uint64_t offset, void *target) {
+    (void)offset; (void)target;
+    return NULL;
+}
+#endif
+
+static uint32_t f4_pdata_u32(const uint8_t *pdata, uint32_t byte_off) {
+    return (uint32_t)pdata[byte_off + 0]
+         | ((uint32_t)pdata[byte_off + 1] << 8)
+         | ((uint32_t)pdata[byte_off + 2] << 16)
+         | ((uint32_t)pdata[byte_off + 3] << 24);
+}
+
+static int f4_pdata_has_start(const uint8_t *pdata, uint32_t count, uint32_t rva) {
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        uint32_t beg = f4_pdata_u32(pdata, mid * 12u);
+        if (beg == rva) return 1;
+        if (beg < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return 0;
+}
+
+static uint32_t f4_pdata_prev_func_root(const uint8_t *pdata, uint32_t count, uint32_t rva, uint32_t max_gap, uint64_t image_base, void **out_native_fn) {
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        uint32_t beg = f4_pdata_u32(pdata, mid * 12u);
+        if (beg < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    uint32_t prev_end = 0;
+    if (lo > 0) {
+        uint32_t idx = lo - 1;
+        uint32_t beg = f4_pdata_u32(pdata, idx * 12u);
+        uint32_t end = f4_pdata_u32(pdata, idx * 12u + 4u);
+        if (end > rva) return 0; /* rva is inside an existing .pdata function body, not a trailing thunk */
+        prev_end = end;
+        if ((rva - end) <= max_gap) {
+            /* Walk backwards across MSVC shrink-wrapped / chained contiguous `.pdata` blocks
+             * (e.g. 0x142097fc2 -> 0x142097fb5 -> 0x142097f2d -> 0x142097ef0) to the root function. */
+            for (uint32_t step = 0; step < 24; ++step) {
+                void *fn = f4_lookup_native_fn(image_base + beg);
+                if (fn) {
+                    if (out_native_fn) *out_native_fn = fn;
+                    return beg;
+                }
+                if (idx == 0) break;
+                uint32_t pbeg = f4_pdata_u32(pdata, (idx - 1) * 12u);
+                uint32_t pend = f4_pdata_u32(pdata, (idx - 1) * 12u + 4u);
+                if (pend != beg) break;
+                idx--;
+                beg = pbeg;
+            }
+        }
+    }
+    /* Fallback for Win64 leaf target functions (which have no `.pdata` entry, e.g. 3-byte
+     * `FUN_142097570` right before its `adjustor{80}` thunk at `0x142097574`): locate the
+     * nearest compiled native function strictly after `prev_end` within 64 bytes of `rva`. */
+    for (uint32_t back = 1; back <= 0x40u && back <= rva && (rva - back) >= prev_end; ++back) {
+        uint32_t cand = rva - back;
+        void *fn = f4_lookup_native_fn(image_base + cand);
+        if (fn) {
+            if (out_native_fn) *out_native_fn = fn;
+            return cand;
+        }
+    }
+    return 0;
+}
+
+static uint32_t f4_extract_native_adj_offset(const void *fn_ptr) {
+#if defined(__aarch64__) && defined(__APPLE__)
+    if (!fn_ptr) return 0;
+    uintptr_t p = (uintptr_t)fn_ptr;
+    uintptr_t pool_lo = (uintptr_t)f4_adj_thunk_stubs;
+    uintptr_t pool_hi = pool_lo + (size_t)F4_MAX_ADJ_THUNKS * 8u;
+    if (p >= pool_lo && p < pool_hi && ((p - pool_lo) & 7u) == 0) {
+        uint32_t idx = (uint32_t)((p - pool_lo) >> 3);
+        if (idx < g_f4_adj_thunk_count) return (uint32_t)g_f4_adj_thunks[idx].offset;
+        return 0;
+    }
+    if ((p & 3u) != 0) return 0;
+    const uint32_t *ins = (const uint32_t *)fn_ptr;
+    /* Pattern 1: leaf `sub x0, x0, #imm; b target` */
+    if ((ins[0] & 0xFFC003FFu) == 0xD1000000u && (ins[1] & 0xFC000000u) == 0x14000000u) {
+        uint32_t imm = (ins[0] >> 10) & 0xFFFu;
+        if (imm >= 8u && (imm & 7u) == 0 && imm <= 0x800u) return imm;
+    }
+    /* Pattern 2: compiled `??_EClass@@W..@` scalar deleting destructor adjuster */
+    if (ins[0] == 0xA9BE4FF4u && ins[1] == 0xA9017BFDu &&
+        (ins[2] & 0xFFC003FFu) == 0xD1000013u &&
+        ins[3] == 0x2A0103F4u && ins[4] == 0xAA1303E0u) {
+        uint32_t imm = (ins[2] >> 10) & 0xFFFu;
+        if (imm >= 8u && (imm & 7u) == 0 && imm <= 0x800u) return imm;
+    }
+#else
+    (void)fn_ptr;
+#endif
+    return 0;
+}
+
 /* Exported __ImageBase fallback symbol */
 uint8_t __ImageBase = 0;
 
@@ -129,6 +278,7 @@ void f4_pe_unload(void) {
     }
     g_f4_pe_base = NULL;
     g_pe_mapped_len = 0;
+    g_f4_adj_thunk_count = 0;
     memset(&g_pe_info, 0, sizeof(g_pe_info));
 }
 
@@ -178,7 +328,7 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
     memcpy(g_f4_pe_base, pe_bytes, hdr_copy);
 
     uint32_t text_rva = 0, text_size = 0;
-    uint32_t rdata_rva = 0, data_rva = 0, tls_rva = 0;
+    uint32_t rdata_rva = 0, rdata_size = 0, data_rva = 0, pdata_rva = 0, pdata_size = 0, tls_rva = 0;
     const uint8_t *sec_tbl = opt + opt_size;
     for (uint16_t i = 0; i < num_sec; ++i) {
         const uint8_t *sh = sec_tbl + (size_t)i * 40;
@@ -192,8 +342,12 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
             text_size = vs > rs ? vs : rs;
         } else if (memcmp(sh, ".rdata", 6) == 0 && rdata_rva == 0) {
             rdata_rva = va;
+            rdata_size = rs < vs ? rs : vs;
         } else if (memcmp(sh, ".data", 5) == 0 && data_rva == 0) {
             data_rva = va;
+        } else if (memcmp(sh, ".pdata", 6) == 0 && pdata_rva == 0) {
+            pdata_rva = va;
+            pdata_size = rs < vs ? rs : vs;
         } else if (memcmp(sh, ".tls", 4) == 0 && tls_rva == 0) {
             tls_rva = va;
         }
@@ -274,6 +428,161 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
                 }
                 pos += block_sz;
             }
+        }
+    }
+
+    /* Synthesize zero-JIT ARM64 multiple-inheritance `this`-adjuster thunks for secondary
+     * vtable virtual destructors (MSVC `[thunk]:scalar deleting destructor'adjustor{off}'`,
+     * e.g. BSResourceStreamParser::BSStreamParserData at 0x142112974). Uses RTTI
+     * CompleteObjectLocator (`vtable[-1]`) matched by `pTypeDescriptor` + `.pdata` leaf check. */
+    if (rdata_rva > 0 && rdata_size > 32 && rdata_rva + rdata_size <= size_of_image && text_size > 0) {
+        const uint32_t kMapBits = 15; /* 32768 buckets */
+        const uint32_t kMapMask = (1u << kMapBits) - 1u;
+        typedef struct { uint32_t ptd; void *fn; } F4TdPrimary;
+        F4TdPrimary *td_map = (F4TdPrimary *)calloc(1u << kMapBits, sizeof(F4TdPrimary));
+        if (td_map) {
+            uint64_t host_lo = g_pe_info.host_image_base;
+            uint64_t host_hi = host_lo + size_of_image;
+            uint64_t host_rdata_lo = host_lo + rdata_rva;
+            uint64_t host_rdata_hi = host_rdata_lo + rdata_size;
+            uint64_t host_text_lo = host_lo + text_rva;
+            uint64_t host_text_hi = host_text_lo + text_size;
+            const uint8_t *pdata_ptr = (pdata_rva > 0 && pdata_rva + pdata_size <= size_of_image)
+                                     ? (g_f4_pe_base + pdata_rva) : NULL;
+            uint32_t pdata_cnt = pdata_ptr ? (pdata_size / 12u) : 0u;
+
+            /* Pass 1: record primary vtable (offset==0, cdOffset==0) native slot 0 per pTypeDescriptor */
+            for (uint32_t p = 0; p + 16 <= rdata_size; p += 8) {
+                uint64_t col_ptr = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p);
+                if (col_ptr < host_rdata_lo || col_ptr + 24 > host_rdata_hi) continue;
+                uint32_t col_rva = (uint32_t)(col_ptr - host_lo);
+                const uint8_t *col = g_f4_pe_base + col_rva;
+                if (rd32(col + 0) != 1u || rd32(col + 20) != col_rva) continue;
+                uint32_t off = rd32(col + 4);
+                uint32_t cd_off = rd32(col + 8);
+                uint32_t ptd = rd32(col + 12);
+                uint32_t pcd = rd32(col + 16);
+                if (off != 0 || cd_off != 0 || ptd == 0 || ptd >= size_of_image) continue;
+                if (pcd < rdata_rva || pcd >= rdata_rva + rdata_size) continue;
+                uint64_t s0 = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p + 8);
+                if (s0 >= 0x100000000ULL && (s0 < host_lo || s0 >= host_hi)) {
+                    uint32_t h = (ptd * 2654435761u) >> (32 - kMapBits);
+                    for (uint32_t probe = 0; probe < 128; ++probe) {
+                        uint32_t idx = (h + probe) & kMapMask;
+                        if (td_map[idx].ptd == 0 || td_map[idx].ptd == ptd) {
+                            td_map[idx].ptd = ptd;
+                            td_map[idx].fn = (void *)(uintptr_t)s0;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            /* Pass 2: patch ALL uncompiled leaf adjuster thunks in secondary vtables (offset > 0):
+             * - Slot 0 (`scalar deleting destructor'adjustor{off}'`): matched to primary vtable slot 0.
+             * - Any slot k >= 0 (e.g. `AvmSprite::ExecuteInitActionFrameTags'adjustor{80}'` at 0x142097fd4):
+             *   MSVC places leaf `sub rcx, off; jmp target` thunks right after `target`'s `.pdata` EndAddress! */
+            for (uint32_t p = 0; p + 16 <= rdata_size; p += 8) {
+                uint64_t col_ptr = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p);
+                if (col_ptr < host_rdata_lo || col_ptr + 24 > host_rdata_hi) continue;
+                uint32_t col_rva = (uint32_t)(col_ptr - host_lo);
+                const uint8_t *col = g_f4_pe_base + col_rva;
+                if (rd32(col + 0) != 1u || rd32(col + 20) != col_rva) continue;
+                uint32_t off = rd32(col + 4);
+                uint32_t cd_off = rd32(col + 8);
+                uint32_t ptd = rd32(col + 12);
+                uint32_t pcd = rd32(col + 16);
+                if (off == 0 || cd_off != 0 || ptd == 0 || ptd >= size_of_image) continue;
+                if (pcd < rdata_rva || pcd >= rdata_rva + rdata_size) continue;
+                void *primary_fn = NULL;
+                uint32_t h = (ptd * 2654435761u) >> (32 - kMapBits);
+                for (uint32_t probe = 0; probe < 128; ++probe) {
+                    uint32_t idx = (h + probe) & kMapMask;
+                    if (td_map[idx].ptd == 0) break;
+                    if (td_map[idx].ptd == ptd) { primary_fn = td_map[idx].fn; break; }
+                }
+                for (uint32_t s = 0; s < 256 && p + 8 + s * 8 + 8 <= rdata_size; ++s) {
+                    uint64_t *slot_ptr = (uint64_t *)(g_f4_pe_base + rdata_rva + p + 8 + s * 8);
+                    uint64_t sv = *slot_ptr;
+                    if (s > 0 && sv >= host_rdata_lo && sv + 24 <= host_rdata_hi) {
+                        uint32_t next_col_rva = (uint32_t)(sv - host_lo);
+                        const uint8_t *ncol = g_f4_pe_base + next_col_rva;
+                        if (rd32(ncol + 0) == 1u && rd32(ncol + 20) == next_col_rva) break;
+                    }
+                    if (sv >= 0x100000000ULL && (sv < host_lo || sv >= host_hi)) {
+                        continue; /* Already patched to a native ARM64 function */
+                    }
+                    if (sv < host_text_lo || sv >= host_text_hi) {
+                        break; /* End of this vtable */
+                    }
+                    uint32_t thunk_rva = (uint32_t)(sv - host_lo);
+                    if (pdata_ptr && f4_pdata_has_start(pdata_ptr, pdata_cnt, thunk_rva)) {
+                        continue; /* Real uncompiled non-leaf function, not an adjuster thunk */
+                    }
+                    void *target_fn = NULL;
+                    if (s == 0 && primary_fn) {
+                        target_fn = primary_fn;
+                    } else if (pdata_ptr) {
+                        f4_pdata_prev_func_root(pdata_ptr, pdata_cnt, thunk_rva, 0x38u, image_base, &target_fn);
+                    }
+                    if (target_fn) {
+                        void *thunk = f4_alloc_adj_thunk(off, target_fn);
+                        if (thunk) {
+                            *slot_ptr = (uint64_t)(uintptr_t)thunk;
+                            g_pe_info.native_vtables_patched++;
+                        }
+                    }
+                }
+            }
+
+            /* Pass 3: patch NO-RTTI secondary vtables (compiled with /GR-, e.g. Scaleform AS3
+             * AvmSprite/AvmDisplayObjContainer/Stage) whose vtable[-1] == 0 and whose slot[0]
+             * is a compiled native ARM64 `this`-adjuster thunk revealing the exact `off`! */
+            if (pdata_ptr) {
+                uintptr_t macho_text_lo = 0, macho_text_hi = 0;
+                const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
+                intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+                if (mh) {
+                    const struct section_64 *tsec = getsectbynamefromheader_64(mh, "__TEXT", "__text");
+                    if (tsec && tsec->size >= 20) {
+                        macho_text_lo = (uintptr_t)((intptr_t)tsec->addr + slide);
+                        macho_text_hi = macho_text_lo + (uintptr_t)tsec->size - 20u;
+                    }
+                }
+                for (uint32_t p = 0; macho_text_lo && p + 24 <= rdata_size; p += 8) {
+                    uint64_t hdr = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p);
+                    if (hdr != 0) continue;
+                    uint64_t s0 = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p + 8);
+                    if (s0 < macho_text_lo || s0 >= macho_text_hi) continue;
+                    uint32_t off = f4_extract_native_adj_offset((const void *)(uintptr_t)s0);
+                    if (off == 0) continue;
+                    for (uint32_t s = 1; s < 256 && p + 8 + s * 8 + 8 <= rdata_size; ++s) {
+                        uint64_t *slot_ptr = (uint64_t *)(g_f4_pe_base + rdata_rva + p + 8 + s * 8);
+                        uint64_t sv = *slot_ptr;
+                        if (sv == 0) break;
+                        if (sv >= macho_text_lo && sv < macho_text_hi + 20u) {
+                            continue; /* Already patched to a native ARM64 function */
+                        }
+                        if (sv < host_text_lo || sv >= host_text_hi) {
+                            break; /* End of this vtable */
+                        }
+                        uint32_t thunk_rva = (uint32_t)(sv - host_lo);
+                        if (f4_pdata_has_start(pdata_ptr, pdata_cnt, thunk_rva)) {
+                            continue;
+                        }
+                        void *target_fn = NULL;
+                        f4_pdata_prev_func_root(pdata_ptr, pdata_cnt, thunk_rva, 0x38u, image_base, &target_fn);
+                        if (target_fn) {
+                            void *thunk = f4_alloc_adj_thunk(off, target_fn);
+                            if (thunk) {
+                                *slot_ptr = (uint64_t)(uintptr_t)thunk;
+                                g_pe_info.native_vtables_patched++;
+                            }
+                        }
+                    }
+                }
+            }
+            free(td_map);
         }
     }
 

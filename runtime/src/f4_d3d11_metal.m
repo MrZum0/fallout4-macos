@@ -325,8 +325,12 @@ typedef struct F4MetalViewObj {
 
 typedef struct F4MetalShaderObj {
     F4ComObj base;
-    void *mtl_library;  /* retained id<MTLLibrary> */
+    void *mtl_library;  /* retained id<MTLLibrary> (compiled lazily on first bind/draw) */
     void *mtl_function; /* retained id<MTLFunction> */
+    uint8_t *dxbc_copy;
+    size_t dxbc_len;
+    char entry_name[24];
+    int compiled;
     F4DxbcShaderInfo info;
 } F4MetalShaderObj;
 
@@ -492,10 +496,46 @@ static void destroy_view(void *raw) {
 
 static void destroy_shader(void *raw) {
     F4MetalShaderObj *s = (F4MetalShaderObj *)raw;
+    if (s->dxbc_copy) {
+        free(s->dxbc_copy);
+        s->dxbc_copy = NULL;
+    }
     @autoreleasepool {
         if (s->mtl_function) CFBridgingRelease(s->mtl_function);
         if (s->mtl_library) CFBridgingRelease(s->mtl_library);
     }
+}
+
+static void mtl_ensure_shader_compiled(F4MetalDeviceObj *dev, F4MetalShaderObj *sh) {
+    if (!dev || !sh || sh->compiled) return;
+    sh->compiled = 1;
+    if (!sh->dxbc_copy || sh->dxbc_len < 32) return;
+    @autoreleasepool {
+        const F4RuntimeConfig *cfg = f4_runtime_get_config();
+        const char *cache_dir = (cfg && cfg->shader_cache_dir[0]) ? cfg->shader_cache_dir : NULL;
+        char *msl_str = NULL;
+        size_t msl_len = 0;
+        F4DxbcShaderInfo info;
+        if (f4_dxbc_translate_to_msl_rust(sh->dxbc_copy, sh->dxbc_len, cache_dir, &msl_str, &msl_len, &info) == 0) {
+            id<MTLDevice> mdev = (__bridge id<MTLDevice>)dev->mtl_device;
+            NSString *src = [[NSString alloc] initWithBytes:msl_str length:msl_len encoding:NSUTF8StringEncoding];
+            f4_rust_free_string(msl_str);
+            NSError *err = nil;
+            MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+            id<MTLLibrary> lib = [mdev newLibraryWithSource:src options:opts error:&err];
+            if (lib) {
+                id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:sh->entry_name]];
+                sh->mtl_library = (__bridge_retained void *)lib;
+                sh->mtl_function = fn ? (__bridge_retained void *)fn : NULL;
+                sh->info = info;
+            } else {
+                fprintf(stderr, "[f4_metal] shader compile warning: %s\n", err.localizedDescription.UTF8String);
+            }
+        }
+    }
+    free(sh->dxbc_copy);
+    sh->dxbc_copy = NULL;
+    sh->dxbc_len = 0;
 }
 
 static void destroy_sampler(void *raw) {
@@ -608,7 +648,10 @@ static uint64_t hash_pso_key(const F4MetalContextObj *ctx) {
 }
 
 static id<MTLRenderPipelineState> get_or_build_pso(F4MetalContextObj *ctx) {
-    if (!ctx->dev || !ctx->vs || !ctx->vs->mtl_function) return nil;
+    if (!ctx->dev || !ctx->vs) return nil;
+    mtl_ensure_shader_compiled(ctx->dev, ctx->vs);
+    if (ctx->ps) mtl_ensure_shader_compiled(ctx->dev, ctx->ps);
+    if (!ctx->vs->mtl_function) return nil;
     uint64_t key = hash_pso_key(ctx);
     F4MetalDeviceObj *dev = ctx->dev;
     for (uint32_t i = 0; i < dev->pso_count; ++i) {
@@ -685,7 +728,9 @@ static id<MTLRenderPipelineState> get_or_build_pso(F4MetalContextObj *ctx) {
 }
 
 static id<MTLComputePipelineState> get_or_build_cso(F4MetalContextObj *ctx) {
-    if (!ctx->dev || !ctx->cs || !ctx->cs->mtl_function) return nil;
+    if (!ctx->dev || !ctx->cs) return nil;
+    mtl_ensure_shader_compiled(ctx->dev, ctx->cs);
+    if (!ctx->cs->mtl_function) return nil;
     uint64_t key = (uint64_t)(uintptr_t)ctx->cs;
     F4MetalDeviceObj *dev = ctx->dev;
     for (uint32_t i = 0; i < dev->cso_count; ++i) {
@@ -987,39 +1032,21 @@ static int32_t mtl_create_shader_internal(
     F4MetalDeviceObj *dev, const uint8_t *bytecode, size_t len, const char *entry_name, void **pp_shader
 ) {
     if (!dev || !bytecode || len < 32 || !pp_shader) return (int32_t)0x80070057u;
-    @autoreleasepool {
-        const F4RuntimeConfig *cfg = f4_runtime_get_config();
-        const char *cache_dir = (cfg && cfg->shader_cache_dir[0]) ? cfg->shader_cache_dir : NULL;
-        char *msl_str = NULL;
-        size_t msl_len = 0;
-        F4DxbcShaderInfo info;
-        if (f4_dxbc_translate_to_msl_rust(bytecode, len, cache_dir, &msl_str, &msl_len, &info) != 0) {
-            return (int32_t)0x80004005u;
-        }
-        id<MTLDevice> mdev = (__bridge id<MTLDevice>)dev->mtl_device;
-        NSString *src = [[NSString alloc] initWithBytes:msl_str length:msl_len encoding:NSUTF8StringEncoding];
-        f4_rust_free_string(msl_str);
-
-        NSError *err = nil;
-        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
-        id<MTLLibrary> lib = [mdev newLibraryWithSource:src options:opts error:&err];
-        if (!lib) {
-            fprintf(stderr, "[f4_metal] shader compile warning: %s\n", err.localizedDescription.UTF8String);
-            return (int32_t)0x80004005u;
-        }
-        id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:entry_name]];
-        F4MetalShaderObj *sh = (F4MetalShaderObj *)f4_rust_calloc(1, sizeof(F4MetalShaderObj));
-        sh->base.vtbl = g_res_vtbl;
-        sh->base.ref_count = 1;
-        sh->base.kind = F4_COM_SHADER;
-        sh->base.destroy_fn = destroy_shader;
-        sh->mtl_library = (__bridge_retained void *)lib;
-        sh->mtl_function = fn ? (__bridge_retained void *)fn : NULL;
-        sh->info = info;
-        dev->shader_count++;
-        *pp_shader = sh;
-        return 0;
-    }
+    if (memcmp(bytecode, "DXBC", 4) != 0) return (int32_t)0x80004005u;
+    F4MetalShaderObj *sh = (F4MetalShaderObj *)f4_rust_calloc(1, sizeof(F4MetalShaderObj));
+    if (!sh) return (int32_t)0x8007000Eu;
+    sh->dxbc_copy = (uint8_t *)malloc(len);
+    if (!sh->dxbc_copy) { f4_rust_free(sh); return (int32_t)0x8007000Eu; }
+    memcpy(sh->dxbc_copy, bytecode, len);
+    sh->dxbc_len = len;
+    snprintf(sh->entry_name, sizeof(sh->entry_name), "%s", entry_name ? entry_name : "f4_vs_main");
+    sh->base.vtbl = g_res_vtbl;
+    sh->base.ref_count = 1;
+    sh->base.kind = F4_COM_SHADER;
+    sh->base.destroy_fn = destroy_shader;
+    dev->shader_count++;
+    *pp_shader = sh;
+    return 0;
 }
 
 static int32_t dev_create_vs(void *self, const void *bc, size_t len, void *cls, void **out_vs) {

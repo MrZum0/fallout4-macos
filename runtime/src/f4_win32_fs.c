@@ -45,18 +45,22 @@ static void resolve_win_to_posix(const char *win_path, char *out, size_t cap) {
     if (vfs && f4_vfs_resolve_path(vfs, win_path, out, cap) == 0) {
         return;
     }
-    /* Normalize backslashes and strip Windows drive prefix */
     const char *src = win_path;
+    int is_abs_posix = (src[0] == '/');
     if (src[0] && src[1] == ':') src += 2;
     while (*src == '\\' || *src == '/') src++;
 
     const F4RuntimeConfig *cfg = f4_runtime_get_config();
     size_t pos = 0;
-    if (cfg && cfg->game_root[0] && win_path[0] != '/') {
+    if (is_abs_posix) {
+        if (pos + 1 < cap) out[pos++] = '/';
+    } else if (cfg && cfg->game_root[0]) {
         pos = (size_t)snprintf(out, cap, "%s/", cfg->game_root);
     }
     for (; *src && pos + 1 < cap; ++src) {
-        out[pos++] = (*src == '\\') ? '/' : *src;
+        char c = (*src == '\\') ? '/' : *src;
+        if (c == '/' && pos > 0 && out[pos - 1] == '/') continue;
+        out[pos++] = c;
     }
     out[pos] = '\0';
 }
@@ -96,6 +100,8 @@ void *f4_shim_CreateFileA(const char *name, uint32_t access, uint32_t share,
         F4FileHandle *fh = (F4FileHandle *)f4_rust_calloc(1, sizeof(F4FileHandle));
         fh->magic = F4_FILE_MAGIC;
         fh->fd = fd;
+        if (getenv("MACFO4_TRACE_FS"))
+            fprintf(stderr, "[FS] CreateFileA OK(fd=%d) '%s' -> '%s' fh=%p\n", fd, name, posix_path, (void *)fh);
         return fh;
     }
 
@@ -111,9 +117,13 @@ void *f4_shim_CreateFileA(const char *name, uint32_t access, uint32_t share,
             fh->mem_buf = buf;
             fh->mem_len = len;
             fh->mem_pos = 0;
+            if (getenv("MACFO4_TRACE_FS"))
+                fprintf(stderr, "[FS] CreateFileA OK(vfs=%zu) '%s' fh=%p\n", len, name, (void *)fh);
             return fh;
         }
     }
+    if (getenv("MACFO4_TRACE_FS"))
+        fprintf(stderr, "[FS] CreateFileA FAIL '%s' -> '%s' (errno=%d)\n", name, posix_path, errno);
     return (void *)(uintptr_t)-1;
 }
 
@@ -130,35 +140,66 @@ void *f4_shim_CreateFileW(const uint16_t *wname, uint32_t access, uint32_t share
     return f4_shim_CreateFileA(utf8, access, share, sa, disp, flags, tmpl);
 }
 
+typedef struct F4WinOverlapped {
+    uintptr_t internal;
+    uintptr_t internal_high;
+    uint32_t offset;
+    uint32_t offset_high;
+    void *h_event;
+} F4WinOverlapped;
+
 int f4_shim_ReadFile(void *raw, void *buf, uint32_t to_read, uint32_t *bytes_read, void *ov) {
-    (void)ov;
     if (bytes_read) *bytes_read = 0;
     if (!f4_valid_handle_ptr(raw) || !buf) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
     if (fh->magic != F4_FILE_MAGIC) return 0;
     if (fh->mem_buf) {
-        size_t rem = fh->mem_pos < fh->mem_len ? fh->mem_len - fh->mem_pos : 0;
+        size_t pos = fh->mem_pos;
+        if (ov) {
+            const F4WinOverlapped *ol = (const F4WinOverlapped *)ov;
+            pos = (size_t)(((uint64_t)ol->offset_high << 32) | ol->offset);
+        }
+        size_t rem = pos < fh->mem_len ? fh->mem_len - pos : 0;
         size_t n = to_read < rem ? to_read : rem;
-        if (n > 0) memcpy(buf, fh->mem_buf + fh->mem_pos, n);
-        fh->mem_pos += n;
+        if (n > 0) memcpy(buf, fh->mem_buf + pos, n);
+        fh->mem_pos = pos + n;
         if (bytes_read) *bytes_read = (uint32_t)n;
         return 1;
     }
-    ssize_t r = read(fh->fd, buf, to_read);
+    ssize_t r;
+    if (ov) {
+        const F4WinOverlapped *ol = (const F4WinOverlapped *)ov;
+        off_t off = (off_t)(((uint64_t)ol->offset_high << 32) | ol->offset);
+        r = pread(fh->fd, buf, to_read, off);
+    } else {
+        r = read(fh->fd, buf, to_read);
+    }
     if (r < 0) return 0;
     if (bytes_read) *bytes_read = (uint32_t)r;
     return 1;
 }
 
 int f4_shim_WriteFile(void *raw, const void *buf, uint32_t to_write, uint32_t *written, void *ov) {
-    (void)ov;
     if (written) *written = 0;
     if (!f4_valid_handle_ptr(raw) || !buf) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
     if (fh->magic != F4_FILE_MAGIC || fh->fd < 0) return 0;
-    ssize_t w = write(fh->fd, buf, to_write);
+    ssize_t w;
+    if (ov) {
+        const F4WinOverlapped *ol = (const F4WinOverlapped *)ov;
+        off_t off = (off_t)(((uint64_t)ol->offset_high << 32) | ol->offset);
+        w = pwrite(fh->fd, buf, to_write, off);
+    } else {
+        w = write(fh->fd, buf, to_write);
+    }
     if (w < 0) return 0;
     if (written) *written = (uint32_t)w;
+    return 1;
+}
+
+int f4_shim_GetOverlappedResult(void *raw, void *ov, uint32_t *transferred, int wait) {
+    (void)raw; (void)ov; (void)wait;
+    if (transferred) *transferred = 0;
     return 1;
 }
 
@@ -180,16 +221,25 @@ uint32_t f4_shim_GetFileSize(void *raw, uint32_t *hi) {
 }
 
 int f4_shim_GetFileSizeEx(void *raw, int64_t *out_sz) {
-    if (!out_sz || !f4_valid_handle_ptr(raw)) return 0;
+    if (!out_sz || !f4_valid_handle_ptr(raw)) {
+        if (getenv("MACFO4_TRACE_FS")) fprintf(stderr, "[FS] GetFileSizeEx FAIL invalid raw=%p\n", raw);
+        return 0;
+    }
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (fh->magic != F4_FILE_MAGIC) return 0;
+    if (fh->magic != F4_FILE_MAGIC) {
+        if (getenv("MACFO4_TRACE_FS")) fprintf(stderr, "[FS] GetFileSizeEx FAIL bad magic=0x%x raw=%p\n", fh->magic, raw);
+        return 0;
+    }
     if (fh->mem_buf) {
         *out_sz = (int64_t)fh->mem_len;
         return 1;
     }
     if (fh->fd >= 0) {
         struct stat st;
-        if (fstat(fh->fd, &st) != 0) return 0;
+        if (fstat(fh->fd, &st) != 0) {
+            if (getenv("MACFO4_TRACE_FS")) fprintf(stderr, "[FS] GetFileSizeEx FAIL fstat fd=%d errno=%d\n", fh->fd, errno);
+            return 0;
+        }
         *out_sz = (int64_t)st.st_size;
         return 1;
     }

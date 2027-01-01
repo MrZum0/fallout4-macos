@@ -167,7 +167,7 @@ def load_units(
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v13-full27k\0')
+    h.update(b'macfo4-arm64-v17-full27k\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -221,10 +221,11 @@ def _compile_source_to_obj(
             mod_txt = raw_txt
             if any('?A0x' in fn.get('symbol', '') for fn in unit.get('functions', [])):
                 # Give anonymous namespaces external linkage so Clang -O2 never dead-code-eliminates
-                # exported `?A0x` f4_decomp functions (e.g. DDQueueCollection, FindLastSlash, GetBucketTable)!
+                # exported `?A0x` f4_decomp functions (e.g. LooseFileStream::DoRead/DoReadAt/DoSeek)!
+                # Match both line-start and inline `namespace {` (e.g. `namespace BSResource { namespace { ... } }`).
                 mod_txt = _re.sub(
-                    r'(?m)^(\s*)namespace(\s*\{)',
-                    r'\1namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\2',
+                    r'(?<![A-Za-z0-9_])namespace(\s*\{)',
+                    r'namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\1',
                     mod_txt,
                 )
             if 'class BSShadowLight' in mod_txt and 'virtual void SetShadowMapCount(' in mod_txt and 'slot 11' not in mod_txt and 'vpad' not in mod_txt:
@@ -239,6 +240,154 @@ def _compile_source_to_obj(
                         'virtual void _f4_vpad10(); virtual void SetShadowMapCount(',
                         1,
                     )
+            if 'struct FileInfo_141b86150' in mod_txt and 'uint32_t version;' in mod_txt:
+                # BSSystemFile::DoGetInfo (0x141b47cf0) writes 8-byte `uint64_t uiFileSize` at +0x18;
+                # `FileInfo_141b86150` typed +0x18 as 4-byte `uint32_t version`, overflowing onto saved x24!
+                mod_txt = _re.sub(
+                    r'(struct\s+FileInfo_141b86150\s*\{[^}]*?uint32_t\s+version\s*;)',
+                    r'\1\n    uint32_t versionHigh;',
+                    mod_txt,
+                    count=1,
+                )
+            if 'BSResourceNiBinaryStream_141b93d00::FUN_141b93d00' in mod_txt and 'void BSResourceNiBinaryStream_141b93d00::FUN_141b93d00(' in mod_txt:
+                # NiBinaryStream::DoRead (0x141b93d00) must return `bytesRead` in x0/rax!
+                # f4_decomp's staging unit omitted the return value (relying on MSVC x86-64 leaving bytesRead in rax),
+                # which caused Clang ARM64 to return ErrorCode=0 as bytesRead and break every .nif/.bgem stream read!
+                mod_txt = mod_txt.replace(
+                    'virtual void FUN_141b93d00(void* buffer, uint64_t size);',
+                    'virtual uint64_t FUN_141b93d00(void* buffer, uint64_t size);',
+                    1,
+                ).replace(
+                    'void BSResourceNiBinaryStream_141b93d00::FUN_141b93d00(void* buffer, uint64_t size)',
+                    'uint64_t BSResourceNiBinaryStream_141b93d00::FUN_141b93d00(void* buffer, uint64_t size)',
+                    1,
+                ).replace(
+                    '        status = result;\n    }\n}',
+                    '        status = result;\n    }\n    return bytesRead;\n}',
+                    1,
+                )
+                unit = dict(unit)
+                unit['functions'] = [
+                    {**fn, 'symbol': fn.get('symbol', '').replace(
+                        '?FUN_141b93d00@BSResourceNiBinaryStream_141b93d00@f4m_141b93d00@@UEAAXPEAX_K@Z',
+                        '?FUN_141b93d00@BSResourceNiBinaryStream_141b93d00@f4m_141b93d00@@UEAA_KPEAX_K@Z',
+                    )}
+                    for fn in unit.get('functions', [])
+                ]
+            if 'uint64_t FUN_140046b70(uint64_t, uint64_t, uint64_t);' in mod_txt:
+                # FormatFixedString260 (0x140046b70) is variadic (uses va_start); on Darwin ARM64
+                # variadic arguments MUST be passed on the stack rather than in x2..x7!
+                mod_txt = mod_txt.replace(
+                    'uint64_t FUN_140046b70(uint64_t, uint64_t, uint64_t);',
+                    'extern "C" uint64_t f4fn_140046b70(uint64_t, uint64_t, ...);\n'
+                    'static inline uint64_t FUN_140046b70(uint64_t a, uint64_t b, uint64_t c) { return f4fn_140046b70(a, b, c); }',
+                )
+            if 'struct AtomicOpsRaw : public AtomicOpsRawBase' in mod_txt and 'struct AtomicOpsRawBase' not in mod_txt and 'class AtomicOpsRawBase' not in mod_txt:
+                mod_txt = _re.sub(
+                    r'(template\s*<[^>\n]+>\s*\n)?([ \t]*struct\s+AtomicOpsRaw\s*:\s*public\s+AtomicOpsRawBase)',
+                    r'struct AtomicOpsRawBase {};\n\1\2',
+                    mod_txt,
+                    count=1,
+                )
+            if 'FUN_1420c6790();' in mod_txt and _re.search(r'(?m)^(?:extern\s+)?void\s+FUN_1420c6790\s*\(\s*(?:void)?\s*\)\s*;', mod_txt):
+                # RefCountBaseGC<328>::ReleaseInternal (0x1420c6790) takes `this` in rcx/x0; Ghidra
+                # decompilations of SPtr::SetPtr/Release emitted 0-arg `FUN_1420c6790()` relying on
+                # MSVC x86-64 leaving the decremented pointer in rcx. Pass the object pointer explicitly!
+                new_txt = _re.sub(
+                    r'(\*\(uint32_t\s*\*\)\s*\(([^()+\n]+?)\s*\+\s*0x20\)\s*=[^\n;]*;\s*\n[ \t]*)FUN_1420c6790\(\);',
+                    r'\1::f4fn_1420c6790((unsigned long long)(\2));',
+                    mod_txt,
+                )
+                new_txt = _re.sub(
+                    r'(--([A-Za-z_]\w*)->(?:refCount|counter);\s*)FUN_1420c6790\(\);',
+                    r'\1::f4fn_1420c6790((unsigned long long)(\2));',
+                    new_txt,
+                )
+                new_txt = _re.sub(
+                    r'(([A-Za-z_]\w*)->flags\s*=\s*flags\s*-\s*1;\s*\n[ \t]*)FUN_1420c6790\(\);',
+                    r'\1::f4fn_1420c6790((unsigned long long)(\2));',
+                    new_txt,
+                )
+                if new_txt != mod_txt:
+                    mod_txt = 'extern "C" void f4fn_1420c6790(unsigned long long);\n' + new_txt
+            if 'class LoadTaskDataBase : public RefCountBase<' in mod_txt and 'class RefCountImplCore\n{\nprotected:\n    int    RefCount;\n};' in mod_txt:
+                # Real Scaleform::RefCountImplCore has `virtual ~RefCountImplCore()`, making it
+                # the primary polymorphic base of LoadTaskData (so TagMemAllocator sits at +0x10,
+                # not shifted to +0x18 by a derived vfptr + alignment padding in GFx_ImportLoader).
+                mod_txt = mod_txt.replace(
+                    'class RefCountImplCore\n{\nprotected:\n    int    RefCount;\n};',
+                    'class RefCountImplCore\n{\npublic:\n    virtual ~RefCountImplCore();\nprotected:\n    int    RefCount;\n};',
+                )
+            if 'StringDataPtr FUN_1421a8850(const unsigned char*& cp, uint64_t size)' in mod_txt:
+                # Real Scaleform::StringDataPtr has a user-defined constructor, making it non-POD so
+                # both Win64 x86-64 and aarch64-pc-windows-msvc return it via hidden `sret` in x0
+                # (matching callers like FUN_1421b0770 and ReadStringPtr<unsigned char>).
+                mod_txt = mod_txt.replace(
+                    'class StringDataPtr {\npublic:\n    const unsigned char* data;\n    uint64_t length;\n};',
+                    'class StringDataPtr {\npublic:\n    const unsigned char* data;\n    uint64_t length;\n    StringDataPtr() {}\n};',
+                    1,
+                )
+            if 'class TreeRoot : public TreeContainer' in mod_txt and 'Color    BGColor;' in mod_txt and 'f4fn_1420f7e30' not in mod_txt:
+                # Delegate TreeRoot::NodeData() to Fallout4.exe's real 0x1420f7e30 constructor so
+                # the object gets the complete 10-slot patched PE vtable (DAT_142eb4580, including
+                # PropagateUp/ConstructCopy/CopyTo/Destroy/ReleaseNodes) instead of a truncated TU vtable!
+                mod_txt = 'extern "C" void* f4fn_1420f7e30(void*);\n' + mod_txt.replace(
+                    '        Viewport VP;\n        Color    BGColor;\n    };',
+                    '        Viewport VP;\n        Color    BGColor;\n'
+                    '        NodeData() { ::f4fn_1420f7e30(this); }\n    };',
+                    1,
+                )
+            if 'class ShapeDataInterface : public RefCountBase<' in mod_txt and 'virtual void Rewind() const ;' in mod_txt and 'GetStartingPos() const = 0;' not in mod_txt:
+                # Restore exact Fallout4.exe 1.10.163 ShapeDataInterface vtable slots 6, 8, 9
+                # (GetStartingPos, ReadPathInfo, ReadEdge) so `new ConstShapeNoStyles` in FontData::Read
+                # emits the exact 16-slot vtable matching ShapeDataBase::ComputeBound & GlyphCache!
+                mod_txt = mod_txt.replace(
+                    '    virtual void Rewind() const ;\n    virtual void SkipPathData(ShapePosInfo* pos) const;',
+                    '    virtual unsigned GetStartingPos() const = 0;\n'
+                    '    virtual void Rewind() const ;\n'
+                    '    virtual ShapePathType ReadPathInfo(ShapePosInfo* pos, float* coord, unsigned* styles) const = 0;\n'
+                    '    virtual PathEdgeType ReadEdge(ShapePosInfo* pos, float* coord) const = 0;\n'
+                    '    virtual void SkipPathData(ShapePosInfo* pos) const;',
+                    1,
+                )
+            if 'extern unsigned int DAT_141615900_pow2(unsigned int);' in mod_txt and 'f4fn_141615900' not in mod_txt:
+                # f4g_141610df0.cpp's inline BSTScatterTableBase(aSize) leaves `pThreadScrapHeap`
+                # uninitialized (stack garbage) and calls placeholder DAT_141615900_* helpers,
+                # causing ScrapHeap::Allocate to crash on a stack address. Forward ctor/dtor to
+                # Fallout4.exe's compiled byte-exact 0x141615900 / 0x141616a60 implementations!
+                mod_txt = (
+                    'extern "C" void f4fn_141615900(void*, unsigned int);\n'
+                    'extern "C" void f4fn_141616a60(void*);\n'
+                    + mod_txt.replace(
+                        '    unsigned int sz = aSize ? DAT_141615900_pow2(aSize) : 8;\n'
+                        '    if (sz < 8) sz = 8;\n'
+                        '    uiSize = sz; uiFree = sz; uiLastFree = 0;\n'
+                        '    pTerminator = reinterpret_cast<EntryType*>(DAT_sentinel);\n'
+                        '    pTable = AllocEntries(sz);\n'
+                        '    if (pTable) for (unsigned int i = 0; i < sz; ++i) pTable[i].pNext = 0;',
+                        '    ::f4fn_141615900(this, aSize);',
+                        1,
+                    ).replace(
+                        '    if (pTable)\n    {\n        EntryType* pTerm = pTerminator;',
+                        '    ::f4fn_141616a60(this);\n    return;\n    if (pTable)\n    {\n        EntryType* pTerm = pTerminator;',
+                        1,
+                    )
+                )
+            if 'bhkWorld::bhkWorld(const hknpWorldCinfo &arhknpWInfo)' in mod_txt and '    Init(arhknpWInfo);\n' in mod_txt:
+                # f4blk_141d60000_e_f4.cpp declares only 2 virtual slots on bhkWorld (~bhkWorld, Init),
+                # whereas bhkWorld's retargeted PE vtable (0x142e3d568) has NiObject's ~40 slots before Init.
+                # MSVC devirtualizes `Init(arhknpWInfo)` inside the ctor to 0x141d712c0; qualify it for Clang!
+                # Also align StepListenerArray to 24 bytes (matching 0x141d712c0 `char StepListenerA[24]` and
+                # bhkWorldM `sizeof(bhkWorld) == 0x180`) so `spWorldNP` sits at exact `+0x70` instead of `+0x60`.
+                mod_txt = mod_txt.replace(
+                    'struct StepListenerArray {\n    BSTArrayHeapAllocator allocator;\n    BSTArrayBase base;\n',
+                    'struct StepListenerArray {\n    BSTArrayHeapAllocator allocator;\n    BSTArrayBase base;\n    uint64_t _f4_pad_24;\n',
+                    1,
+                ).replace(
+                    '    Init(arhknpWInfo);\n',
+                    '    bhkWorld::Init(arhknpWInfo);\n',
+                    1,
+                )
             if mod_txt != raw_txt:
                 compile_src = td_path / ('anon_' + src_file.name)
                 compile_src.write_text(mod_txt, encoding='utf-8')
@@ -250,9 +399,10 @@ def _compile_source_to_obj(
             conflicting_externs = list(dict.fromkeys(
                 _re.findall(r"conflicting types for '([A-Za-z_]\w*)'", stderr_txt)
             ))
+            need_ns_op_new = "'operator new' cannot be declared inside a namespace" in stderr_txt or "'operator delete' cannot be declared inside a namespace" in stderr_txt
             need_global_spec = (
                 'must occur at global scope' in stderr_txt
-                or "cannot be declared inside a namespace" in stderr_txt
+                or ("cannot be declared inside a namespace" in stderr_txt and not need_ns_op_new)
             )
             need_deleted_dtor = (
                 'cannot override a non-deleted function' in stderr_txt
@@ -260,7 +410,22 @@ def _compile_source_to_obj(
             )
             need_enum_fixed = 'enumeration previously declared with fixed underlying type' in stderr_txt
             need_dep_template = 'reference to non-static member function must be called' in stderr_txt
-            need_tmpl_spec = "template specialization requires 'template<>'" in stderr_txt
+            tmpl_spec_lines = {int(n) for n in _re.findall(r":(\d+):\d+: error: template specialization requires 'template<>'", stderr_txt)}
+            ptr_zero_lines = {int(n) for n in _re.findall(r':(\d+):\d+: error: ordered comparison between pointer and zero', stderr_txt)}
+            need_func_cast = "expected '(' for function-style cast" in stderr_txt or ("expected ')'" in stderr_txt and "__int64(" in compile_src.read_text(encoding='utf-8', errors='replace'))
+            need_dat_restrict = '__restrict' in stderr_txt and 'discards qualifiers' in stderr_txt
+            need_rcast_const = 'reinterpret_cast from' in stderr_txt and 'casts away qualifiers' in stderr_txt
+            need_const_iter = 'expected class name' in stderr_txt and 'ConstIterator' in stderr_txt
+            need_range_base = 'expected class name' in stderr_txt and 'class RangeData : public Range' in stderr_txt
+            need_stdarg = "unknown type name 'va_list'" in stderr_txt
+            need_abs64 = "use of undeclared identifier '_abs64'" in stderr_txt
+            need_cstring = any(
+                f"use of undeclared identifier '{fn}'" in stderr_txt
+                for fn in ('memset', 'memcpy', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strstr', 'strchr', 'strrchr')
+            )
+            conflicting_dats = list(dict.fromkeys(
+                _re.findall(r"declaration of '(DAT_[0-9a-fA-F]+)' with C language linkage conflicts with declaration in global scope", stderr_txt)
+            ))
             rvalue_types = list(dict.fromkeys(
                 _re.findall(r"non-const lvalue reference to type '([^']+)' cannot bind to a temporary", stderr_txt)
             ))
@@ -273,7 +438,7 @@ def _compile_source_to_obj(
             missing_tmpls = list(dict.fromkeys(
                 _re.findall(r"no template named '([A-Za-z_][A-Za-z0-9_]*)'", stderr_txt)
             ))
-            if need_anon or conflicting_externs or missing_tmpls or need_global_spec or need_deleted_dtor or need_enum_fixed or need_dep_template or need_tmpl_spec or rvalue_types or temp_param_names or lvalue_fn_names:
+            if need_anon or conflicting_externs or conflicting_dats or missing_tmpls or need_global_spec or need_deleted_dtor or need_enum_fixed or need_dep_template or tmpl_spec_lines or ptr_zero_lines or need_func_cast or need_dat_restrict or need_rcast_const or need_const_iter or need_range_base or need_stdarg or need_abs64 or need_cstring or need_ns_op_new or rvalue_types or temp_param_names or lvalue_fn_names:
                 orig_src = compile_src.read_text(encoding='utf-8', errors='replace')
                 patched_src = orig_src
                 if conflicting_externs:
@@ -309,8 +474,8 @@ def _compile_source_to_obj(
                         )
                 if need_anon:
                     patched_src = _re.sub(
-                        r'(?m)^(\s*)namespace(\s*\{)',
-                        r'\1namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\2',
+                        r'(?<![A-Za-z0-9_])namespace(\s*\{)',
+                        r'namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\1',
                         patched_src,
                     )
                 if missing_tmpls:
@@ -340,11 +505,19 @@ def _compile_source_to_obj(
                                 + patched_src[close_idx + 1:]
                             )
                 if need_deleted_dtor:
-                    # Under MSVC 2012, defining placement `operator delete(void*, ...)` did not
-                    # delete an inherited virtual destructor; restore 1-arg `operator delete(void*)`.
+                    # Under MSVC 2012, defining member placement `operator delete(void*, ...)` did not
+                    # delete an inherited virtual destructor; restore 1-arg `operator delete(void*)`
+                    # ONLY inside class bodies that don't already declare 1-arg `operator delete(void*)`.
+                    def _add_1arg_delete(m):
+                        if m.group(1):
+                            return m.group(0)
+                        ctx = patched_src[max(0, m.start() - 300):m.start()]
+                        if _re.search(r'operator\s+delete\s*\(\s*void\s*\*\s*[A-Za-z_0-9]*\s*\)', ctx):
+                            return m.group(0)
+                        return m.group(2) + '\n    static void operator delete(void*) {}'
                     patched_src = _re.sub(
-                        r'((?:static\s+)?void\s+operator\s+delete\s*\(\s*void\s*\*\s*[A-Za-z_0-9]*\s*,[^)]*\)\s*(?:\{[^}]*\}|;))',
-                        r'\1\n    static void operator delete(void*) {}',
+                        r'(inline\s+)?((?:static\s+)?void\s+operator\s+delete\s*\(\s*void\s*\*\s*[A-Za-z_0-9]*\s*,[^)]*\)\s*(?:\{[^}]*\}|;))',
+                        _add_1arg_delete,
                         patched_src,
                     )
                 if need_enum_fixed:
@@ -356,13 +529,72 @@ def _compile_source_to_obj(
                         r'\1.template \2',
                         patched_src,
                     )
-                if need_tmpl_spec:
-                    # MSVC 2012 allowed explicit member/ctor specializations without leading `template<>`.
+                if tmpl_spec_lines:
+                    # MSVC 2012 allowed explicit member/ctor specializations without leading `template<>`;
+                    # insert `template<> ` ONLY on the exact declaration lines reported by Clang.
+                    t_lines = patched_src.splitlines()
+                    for ln_no in tmpl_spec_lines:
+                        if 1 <= ln_no <= len(t_lines) and not t_lines[ln_no - 1].lstrip().startswith('template'):
+                            t_lines[ln_no - 1] = 'template<> ' + t_lines[ln_no - 1]
+                    patched_src = '\n'.join(t_lines) + '\n'
+                if ptr_zero_lines:
+                    # MSVC 2012 allowed `ptr > 0` (meaning `ptr != 0`); rewrite ONLY on reported error lines.
+                    p_lines = patched_src.splitlines()
+                    for ln_no in ptr_zero_lines:
+                        if 1 <= ln_no <= len(p_lines):
+                            p_lines[ln_no - 1] = _re.sub(r'>\s*0\b', '!= 0', p_lines[ln_no - 1], count=1)
+                    patched_src = '\n'.join(p_lines) + '\n'
+                if need_func_cast:
+                    # MSVC 2012 allowed multi-word function-style casts like `unsigned char(v)` / `unsigned __int64(1)`.
                     patched_src = _re.sub(
-                        r'(?m)^([ \t]*)(?!template\b)((?:[\w:<>\*& ,]+\s+)?(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*<[^;\n{}]+>::~?[A-Za-z_]\w*\s*\()',
-                        r'\1template<> \2',
+                        r'\b(unsigned|signed)\s+(char|short|int|long|__int64)\s*\(',
+                        r'(\1 \2)(',
                         patched_src,
                     )
+                if need_rcast_const:
+                    # MSVC 2012 allowed `reinterpret_cast<FnPtr>(const void*)` without const_cast.
+                    # Wrap in outer parens so postfix call `(this)` binds to the cast result, not the operand.
+                    patched_src = _re.sub(
+                        r'reinterpret_cast<([^>\n]+)>\(([^)\n]+)\)',
+                        r'((\1)(\2))',
+                        patched_src,
+                    )
+                if need_dat_restrict:
+                    # Strip `__restrict` only on `extern ... DAT_*` globals (preserving function parameter ABI).
+                    patched_src = _re.sub(
+                        r'(extern\s+[^;\n]*?)\b__restrict\b([^;\n]*\bDAT_[0-9a-fA-F]+)',
+                        r'\1\2',
+                        patched_src,
+                    )
+                if need_const_iter:
+                    patched_src = patched_src.replace(
+                        'struct Iterator : public ConstIterator',
+                        'struct ConstIterator {}; struct Iterator : public ConstIterator',
+                    )
+                if need_range_base:
+                    patched_src = patched_src.replace(
+                        'template <class T>\nclass RangeData : public Range',
+                        'class Range { public: __int64 Index; unsigned __int64 Length; };\ntemplate <class T>\nclass RangeData : public Range',
+                    )
+                if need_stdarg:
+                    patched_src = '#include <stdarg.h>\n' + patched_src
+                if need_abs64:
+                    patched_src = 'static inline long long _abs64(long long _v) { return _v < 0 ? -_v : _v; }\n' + patched_src
+                if need_cstring:
+                    patched_src = '#include <string.h>\n' + patched_src
+                if need_ns_op_new:
+                    patched_src = '#include <new>\n' + _re.sub(
+                        r'(?m)^[ \t]*(?:inline\s+)?void\s*\*?\s*(?:__cdecl\s+)?operator\s+(?:new|delete)\s*\([^;\n{}]*\)\s*(?:\{[^}]*\}|;)',
+                        '/* [MacFO4 compat: use global placement new/delete from <new>] */',
+                        patched_src,
+                    )
+                if conflicting_dats:
+                    for dsym in conflicting_dats:
+                        patched_src = _re.sub(
+                            rf'(?m)^[ \t]*extern\s+"C"\s+[^\n;={{}}]*\b{_re.escape(dsym)}\b[^\n;]*;',
+                            f'using ::{dsym};',
+                            patched_src,
+                        )
                 if temp_param_names:
                     # MSVC 2012 allowed binding temporaries to non-const lvalue references even when
                     # the body mutates the parameter; add a sibling `T&&` forwarding overload that

@@ -1,7 +1,9 @@
 #pragma once
 /* Complete Win32 LLP64 header for Apple Silicon f4_decomp ARM64 compilation. */
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifndef WINAPI
 #define WINAPI
@@ -11,6 +13,9 @@
 #endif
 #ifndef CALLBACK
 #define CALLBACK
+#endif
+#ifndef STDMETHODCALLTYPE
+#define STDMETHODCALLTYPE __stdcall
 #endif
 #ifndef MAX_PATH
 #define MAX_PATH 260
@@ -79,8 +84,20 @@ typedef float FLOAT;
 typedef double DOUBLE;
 typedef void VOID, *PVOID, *LPVOID;
 typedef const void *LPCVOID;
-typedef long long LONGLONG;
-typedef unsigned long long ULONGLONG, UINT64, DWORD64;
+typedef long long LONGLONG, INT64, LONG64, *PLONG64;
+typedef unsigned long long ULONGLONG, UINT64, DWORD64, ULONG64, *PULONG64;
+#ifndef WAIT_ABANDONED
+#define WAIT_ABANDONED 0x00000080UL
+#endif
+#ifndef WAIT_FAILED
+#define WAIT_FAILED 0xFFFFFFFFUL
+#endif
+typedef signed char INT8;
+typedef unsigned char UINT8;
+typedef short INT16;
+typedef unsigned short UINT16;
+typedef int INT32;
+typedef unsigned int UINT32;
 typedef uintptr_t UINT_PTR, ULONG_PTR, DWORD_PTR, WPARAM;
 typedef intptr_t INT_PTR, LONG_PTR, LPARAM, LRESULT;
 typedef size_t SIZE_T;
@@ -449,10 +466,11 @@ DWORD WINAPI ResumeThread(HANDLE h);
 DWORD WINAPI SuspendThread(HANDLE h);
 DWORD_PTR WINAPI SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
 DWORD WINAPI GetFileAttributesA(LPCSTR path);
-typedef enum _GET_FILEEX_INFO_LEVELS {
+typedef int GET_FILEEX_INFO_LEVELS;
+enum {
     GetFileExInfoStandard = 0,
     GetFileExMaxInfoLevel = 1
-} GET_FILEEX_INFO_LEVELS;
+};
 typedef struct _WIN32_FILE_ATTRIBUTE_DATA {
     DWORD dwFileAttributes;
     FILETIME ftCreationTime;
@@ -462,6 +480,14 @@ typedef struct _WIN32_FILE_ATTRIBUTE_DATA {
     DWORD nFileSizeLow;
 } WIN32_FILE_ATTRIBUTE_DATA, *LPWIN32_FILE_ATTRIBUTE_DATA;
 BOOL WINAPI GetFileAttributesExA(LPCSTR path, GET_FILEEX_INFO_LEVELS infoLevel, LPVOID outInfo);
+BOOL WINAPI GetKeyboardLayoutNameA(LPSTR pwszKLID);
+#ifndef ERROR_HANDLE_EOF
+#define ERROR_HANDLE_EOF 38
+#endif
+#ifndef ERROR_IO_PENDING
+#define ERROR_IO_PENDING 997
+#endif
+BOOL WINAPI GetOverlappedResult(HANDLE hFile, LPOVERLAPPED lpOverlapped, LPDWORD lpNumberOfBytesTransferred, BOOL bWait);
 DWORD WINAPI GetFileSize(HANDLE h, LPDWORD high);
 BOOL WINAPI GetFileSizeEx(HANDLE h, LARGE_INTEGER *sz);
 DWORD WINAPI SetFilePointer(HANDLE h, LONG dist, LONG *high, DWORD method);
@@ -500,6 +526,16 @@ inline void LeaveCriticalSection(void *cs) { LeaveCriticalSection((LPCRITICAL_SE
 inline void DeleteCriticalSection(void *cs) { DeleteCriticalSection((LPCRITICAL_SECTION)cs); }
 inline BOOL GetFileSizeEx(HANDLE h, void *sz) { return GetFileSizeEx(h, (LARGE_INTEGER *)sz); }
 inline void GetSystemInfo(void *si) { GetSystemInfo((LPSYSTEM_INFO)si); }
+/* WinNT fence / no-fence memory accessors */
+template <class T> inline T ReadNoFence(const volatile T *p) { return *p; }
+template <class T, class U> inline void WriteNoFence(volatile T *p, U v) { *p = (T)v; }
+template <class T> inline T ReadAcquire(const volatile T *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+template <class T, class U> inline void WriteRelease(volatile T *p, U v) { __atomic_store_n(p, (T)v, __ATOMIC_RELEASE); }
+template <class T> inline T *ReadPointerNoFence(T *const volatile *p) { return *p; }
+template <class T> inline void WritePointerNoFence(T *volatile *p, void *v) { *p = (T *)v; }
+inline void WritePointerNoFence(void *volatile *p, void *v) { *p = v; }
+template <class T> inline T *ReadPointerAcquire(T *const volatile *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+template <class T> inline void WritePointerRelease(T *volatile *p, void *v) { __atomic_store_n(p, (T *)v, __ATOMIC_RELEASE); }
 inline BOOL GlobalMemoryStatusEx(void *ms) { return GlobalMemoryStatusEx((LPMEMORYSTATUSEX)ms); }
 inline BOOL QueryPerformanceCounter(void *out) { return QueryPerformanceCounter((LARGE_INTEGER *)out); }
 inline BOOL QueryPerformanceFrequency(void *out) { return QueryPerformanceFrequency((LARGE_INTEGER *)out); }
@@ -507,6 +543,23 @@ template <class T> inline T InterlockedIncrement(volatile T *p) { return __atomi
 template <class T> inline T InterlockedDecrement(volatile T *p) { return __atomic_sub_fetch(p, (T)1, __ATOMIC_SEQ_CST); }
 template <class T, class U> inline T InterlockedExchange(volatile T *p, U v) { return __atomic_exchange_n(p, (T)v, __ATOMIC_SEQ_CST); }
 template <class T, class U> inline T InterlockedExchangeAdd(volatile T *p, U v) { return __atomic_fetch_add(p, (T)v, __ATOMIC_SEQ_CST); }
+template <class T, class U> inline T *InterlockedExchangePointer(T *volatile *p, U v) { return __atomic_exchange_n(p, (T *)v, __ATOMIC_SEQ_CST); }
+template <class T, class U, class V> inline T *InterlockedCompareExchangePointer(T *volatile *p, U exch, V comp) {
+    T *expected = (T *)comp;
+    __atomic_compare_exchange_n(p, &expected, (T *)exch, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+#ifndef _MM_HINT_T0
+#define _MM_HINT_T0 1
+#define _MM_HINT_T1 2
+#define _MM_HINT_T2 3
+#define _MM_HINT_NTA 0
+#endif
+#ifndef _F4_MM_PREFETCH_DEFINED
+#define _F4_MM_PREFETCH_DEFINED 1
+static inline void _mm_prefetch(const char *p, int i) { (void)i; __builtin_prefetch(p, 0, 3); }
+#endif
+static inline long long _abs64(long long v) { return v < 0 ? -v : v; }
 template <class T, class U, class V> inline T InterlockedCompareExchange(volatile T *p, U exch, V comp) {
     T expected = (T)comp;
     __atomic_compare_exchange_n(p, &expected, (T)exch, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);

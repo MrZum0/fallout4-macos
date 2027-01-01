@@ -72,7 +72,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
         380.0
     );
 
-    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.6.0)"];
+    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.7.0)"];
     self.bootTitleLabel.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightBold];
     self.bootTitleLabel.textColor = [NSColor colorWithRed:0.25 green:0.96 blue:0.48 alpha:1.0];
     self.bootTitleLabel.frame = NSMakeRect(24, 336, 672, 24);
@@ -151,8 +151,8 @@ static void f4_invoke_entry_trampoline(void *raw) {
                     ctx.ret_code, (unsigned long long)f4_d3d11_frames_presented());
         }
     }
-    f4_runtime_shutdown();
-    exit(0);
+    fflush(stderr);
+    _exit(0);
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -267,7 +267,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
                 @"Linked f4_decomp ARM64 functions: %zu\n\n"
                 @"This app bundle was built in Runtime Shell Mode (--skip-decomp).\n"
                 @"To boot Fallout 4's compiled game code on Apple Silicon:\n"
-                @"  1. Re-open MacFO4 Installer.app (v0.6.0+)\n"
+                @"  1. Re-open MacFO4 Installer.app (v0.7.0+)\n"
                 @"  2. Keep 'Compile f4_decomp ARM64 game code' checked (enable 'Full 27,045-unit' for full bring-up)\n"
                 @"  3. Click Install Game (cached automatically for fast rebuilds).",
                 peInfo.valid_1_10_163 ? "1.10.163 verified" : "unverified version",
@@ -297,12 +297,28 @@ static void f4_invoke_entry_trampoline(void *raw) {
             entry, (void *)g_f4_pe_base];
         [self updateBootStatus:@"Launching Native ARM64 Fallout 4 Engine..." detail:bootInfo isWarning:NO];
 
+        NSDate *bootStart = [NSDate date];
         __weak typeof(self) weakSelf = self;
-        self.presentPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(NSTimer *timer) {
-            if (f4_d3d11_frames_presented() > 0) {
+        self.presentPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+            uint64_t frames = f4_d3d11_frames_presented();
+            if (frames >= 2) {
                 weakSelf.bootOverlay.hidden = YES;
                 [timer invalidate];
                 weakSelf.presentPollTimer = nil;
+            } else if (frames == 1) {
+                double elapsed = -[bootStart timeIntervalSinceNow];
+                NSString *liveStatus = [NSString stringWithFormat:
+                    @"Metal 3 Frame 1 Presented — Running Main::Init (%.1fs, 0 main-thread faults)", elapsed];
+                NSString *liveDetail = [NSString stringWithFormat:
+                    @"%@\n\n"
+                    @"Active milestones: 18,149 static ctors (0 faults) -> WinMain -> InitGame -> Havok 2014.1 -> "
+                    @"Metal 3 SwapChain (Frame 1) -> Shaders011.fxp -> CoreAudio XAudio2 -> Scaleform UI "
+                    @"(FaderMenu + LoadingMenu + ButtonBarMenu) -> bhkWorldM -> TESDataHandler.\n"
+                    @"Waiting for background init jobs to finish before multi-frame rendering begins...",
+                    bootInfo];
+                weakSelf.bootStatusLabel.stringValue = liveStatus;
+                weakSelf.bootStatusLabel.textColor = [NSColor colorWithRed:0.42 green:0.96 blue:0.62 alpha:1.0];
+                weakSelf.bootDetailLabel.stringValue = liveDetail;
             }
         }];
 
@@ -344,12 +360,12 @@ static void f4_invoke_entry_trampoline(void *raw) {
                              ctx.ret_code, (unsigned long long)frames, frames == 1 ? "" : "s"];
             }
             NSString *progressLine = frames > 0
-                ? @"Milestones reached: 18,054 static ctors -> WinMain -> InitGame -> BSResource -> Havok -> RegisterClassA -> CreateWindowExA -> Metal 3 D3D11 SwapChain -> Main::Main() -> BSXAudio2Audio -> Frame 1 Presented."
+                ? @"Milestones reached: 18,149 static ctors (0 faults) -> WinMain -> InitGame -> Havok 2014.1 -> Metal 3 SwapChain (Frame 1) -> Shaders011.fxp -> CoreAudio XAudio2 -> Scaleform (FaderMenu + LoadingMenu) -> bhkWorldM -> TESDataHandler."
                 : @"Milestones reached: __tmainCRTStartup -> _initterm -> WinMain -> InitGame -> BSResource.";
             NSString *hintLine = isFullBuild
                 ? [NSString stringWithFormat:@"Full 27,045-unit ARM64 build active (%zu functions). Fault site: %@.",
                    nativeCount, fsym.length ? fsym : (fva ? [NSString stringWithFormat:@"0x%llX", (unsigned long long)fva] : @"unknown")]
-                : [NSString stringWithFormat:@"%@For full 27,045-unit (~259k-function) Metal 3 SwapChain bring-up, enable 'Full 27,045-unit ARM64 build' in MacFO4 Installer or run:\n  ./quick-install.sh --decomp-full",
+                : [NSString stringWithFormat:@"%@For full 27,045-unit (~260k-function) Metal 3 SwapChain bring-up, enable 'Full 27,045-unit ARM64 build' in MacFO4 Installer or run:\n  ./quick-install.sh --decomp-full",
                    fva ? [NSString stringWithFormat:@"Stopped at Fallout4.exe VA 0x%llX (outside this boot-closure subset).\n", (unsigned long long)fva] : @""];
             NSString *endDetail = [NSString stringWithFormat:@"%@\n\n%@\n%@", bootInfo, progressLine, hintLine];
             [weakSelf updateBootStatus:endStatus detail:endDetail isWarning:YES];

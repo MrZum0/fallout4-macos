@@ -132,7 +132,10 @@ static __inline unsigned int _mm_popcnt_u32(unsigned int v) { return (unsigned i
 static __inline unsigned long long _mm_popcnt_u64(unsigned long long v) { return (unsigned long long)__builtin_popcountll(v); }
 static __inline void __stosb(unsigned char *dst, unsigned char val, size_t cnt) { memset(dst, val, cnt); }
 static __inline void __movsb(unsigned char *dst, const unsigned char *src, size_t cnt) { memcpy(dst, src, cnt); }
+#ifndef _F4_MM_PREFETCH_DEFINED
+#define _F4_MM_PREFETCH_DEFINED 1
 static __inline void _mm_prefetch(const char *p, int hint) { (void)hint; __builtin_prefetch(p, 0, 3); }
+#endif
 static __inline unsigned int _mm_getcsr(void) { return 0x1f80u; }
 static __inline void _mm_setcsr(unsigned int v) { (void)v; }
 

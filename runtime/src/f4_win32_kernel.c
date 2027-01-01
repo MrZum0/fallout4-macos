@@ -431,10 +431,33 @@ void *f4_shim_VirtualAlloc(void *addr, size_t size, uint32_t alloc_type, uint32_
     if (addr != NULL && (alloc_type & 0x3000u) == 0x1000u) {
         uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
         size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
-        mprotect((void *)base, len, mprot);
+        if (mprotect((void *)base, len, mprot) != 0) {
+            fprintf(stderr, "[MacFO4 VirtualAlloc] MEM_COMMIT mprotect failed addr=%p size=%zu\n", addr, size);
+            return NULL;
+        }
         return addr;
     }
     size_t aligned = (size + ps - 1u) & ~(ps - 1u);
+    /* Windows VirtualAlloc(NULL, ..., MEM_RESERVE) guarantees 64 KB (0x10000) alignment.
+     * On macOS Apple Silicon, mmap() only guarantees 16 KB alignment; over-map and trim
+     * so Scaleform SysAllocMapper / Havok / MemoryManager always get 64 KB-aligned bases! */
+    if (addr == NULL && (alloc_type & 0x2000u)) {
+        const size_t gran = 65536u;
+        size_t extra = aligned + gran;
+        void *raw = mmap(NULL, extra, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (raw == MAP_FAILED) return NULL;
+        uintptr_t raw_u = (uintptr_t)raw;
+        uintptr_t al_u = (raw_u + (gran - 1u)) & ~(uintptr_t)(gran - 1u);
+        if (al_u > raw_u) {
+            munmap((void *)raw_u, al_u - raw_u);
+        }
+        uintptr_t tail_start = al_u + aligned;
+        uintptr_t raw_end = raw_u + extra;
+        if (raw_end > tail_start) {
+            munmap((void *)tail_start, raw_end - tail_start);
+        }
+        return (void *)al_u;
+    }
     void *p = mmap(addr, aligned, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
@@ -442,19 +465,27 @@ void *f4_shim_VirtualAlloc(void *addr, size_t size, uint32_t alloc_type, uint32_
 int f4_shim_VirtualFree(void *addr, size_t size, uint32_t free_type) {
     if (!addr) return 1;
     size_t ps = f4_page_size();
-    /* MEM_DECOMMIT (0x4000): advise kernel pages can be reclaimed while keeping VA reservation intact! */
+    /* MEM_DECOMMIT (0x4000): Windows callers (e.g. Scaleform HeapPT) decommit 4 KB / 8 KB
+     * regions, while Apple Silicon hardware pages are 16 KB. NEVER round outward with
+     * MADV_DONTNEED or it will zero live neighboring 4 KB/8 KB pages (such as Scaleform
+     * HdrPage / FreeSeg headers) sharing the same 16 KB hardware page! Only advise the
+     * strictly interior 16 KB-aligned subrange. */
     if (free_type == 0x4000u) {
-        if (size > 0) {
-            uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
-            size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
-            madvise((void *)base, len, MADV_DONTNEED);
+        if (size >= ps) {
+            uintptr_t inner_start = ((uintptr_t)addr + (ps - 1u)) & ~(uintptr_t)(ps - 1u);
+            uintptr_t inner_end = ((uintptr_t)addr + size) & ~(uintptr_t)(ps - 1u);
+            if (inner_end > inner_start) {
+                madvise((void *)inner_start, inner_end - inner_start, MADV_DONTNEED);
+            }
         }
         return 1;
     }
     if (size > 0) {
-        uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
-        size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
-        munmap((void *)base, len);
+        uintptr_t inner_start = ((uintptr_t)addr + (ps - 1u)) & ~(uintptr_t)(ps - 1u);
+        uintptr_t inner_end = ((uintptr_t)addr + size) & ~(uintptr_t)(ps - 1u);
+        if (inner_end > inner_start) {
+            munmap((void *)inner_start, inner_end - inner_start);
+        }
     }
     return 1;
 }

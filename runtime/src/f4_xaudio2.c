@@ -415,11 +415,63 @@ static int32_t xa2_create_source_voice(
     return 0;
 }
 
+static int32_t xa2_get_device_count(void *self, uint32_t *out_count) {
+    (void)self;
+    if (!out_count) return (int32_t)0x80070057u;
+    *out_count = 1;
+    return 0;
+}
+
+static int32_t xa2_get_device_details(void *self, uint32_t index, void *details_raw) {
+    (void)self;
+    if (!details_raw || index > 0) return (int32_t)0x80070057u;
+    uint8_t *d = (uint8_t *)details_raw;
+    memset(d, 0, 0x430);
+    /* UTF-16LE DeviceID ("MacFO4") and DisplayName ("Apple CoreAudio") */
+    static const uint16_t kDevId[] = { 'M','a','c','F','O','4', 0 };
+    static const uint16_t kDisp[]  = { 'A','p','p','l','e',' ','C','o','r','e','A','u','d','i','o', 0 };
+    memcpy(d + 0x000, kDevId, sizeof(kDevId));
+    memcpy(d + 0x200, kDisp, sizeof(kDisp));
+    *(uint32_t *)(d + 0x400) = 0x0Fu; /* GlobalDefaultDevice | DefaultGameDevice (8) */
+    /* WAVEFORMATEXTENSIBLE OutputFormat (MSVC layout matching f4_decomp 0x141af4b90): */
+    *(uint16_t *)(d + 0x404) = 0xFFFEu;          /* wFormatTag = WAVE_FORMAT_EXTENSIBLE */
+    *(uint16_t *)(d + 0x406) = 2u;               /* nChannels = 2 (stereo) */
+    *(uint32_t *)(d + 0x408) = F4_XA2_SAMPLE_RATE; /* nSamplesPerSec = 48000 */
+    *(uint32_t *)(d + 0x40C) = F4_XA2_SAMPLE_RATE * 8u; /* nAvgBytesPerSec */
+    *(uint16_t *)(d + 0x410) = 8u;               /* nBlockAlign */
+    *(uint16_t *)(d + 0x412) = 32u;              /* wBitsPerSample */
+    *(uint16_t *)(d + 0x414) = 22u;              /* cbSize */
+    *(uint16_t *)(d + 0x418) = 32u;              /* Samples.wValidBitsPerSample */
+    *(uint32_t *)(d + 0x41C) = 3u;               /* dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT */
+    return 0;
+}
+
+static int32_t xa2_initialize(void *self, uint32_t flags, uint32_t processor) {
+    (void)self; (void)flags; (void)processor;
+    return 0;
+}
+
+static int32_t xa2_create_submix_voice(
+    void *self, void **pp_voice, uint32_t in_ch, uint32_t in_sr,
+    uint32_t flags, uint32_t stage, const void *sends, const void *effects
+) {
+    (void)self; (void)flags; (void)stage; (void)sends; (void)effects;
+    if (!pp_voice) return (int32_t)0x80070057u;
+    F4XA2MasteringVoice *sub = (F4XA2MasteringVoice *)f4_rust_calloc(1, sizeof(F4XA2MasteringVoice));
+    if (!sub) return (int32_t)0x8007000Eu;
+    sub->vtbl = g_mv_vtbl;
+    sub->channels = in_ch ? in_ch : 2;
+    sub->sample_rate = in_sr ? in_sr : F4_XA2_SAMPLE_RATE;
+    sub->volume = 1.0f;
+    *pp_voice = sub;
+    return 0;
+}
+
 static int32_t xa2_create_mastering_voice(
     void *self, void **pp_voice, uint32_t in_ch, uint32_t in_sr,
-    uint32_t flags, const void *dev_id, const void *effects, uint32_t cat
+    uint32_t flags, uint32_t dev_index, const void *effects
 ) {
-    (void)flags; (void)dev_id; (void)effects; (void)cat;
+    (void)flags; (void)dev_index; (void)effects;
     F4XA2Engine *e = (F4XA2Engine *)self;
     if (!pp_voice) return (int32_t)0x80070057u;
     F4XA2MasteringVoice *m = (F4XA2MasteringVoice *)f4_rust_calloc(1, sizeof(F4XA2MasteringVoice));
@@ -446,16 +498,30 @@ static void xa2_stop_engine(void *self) {
     if (e) e->running = 0;
 }
 
+static void *g_xapo_vtbl[16];
+static uint32_t xapo_addref(void *self) { (void)self; return 2; }
+static uint32_t xapo_release(void *self) { (void)self; return 1; }
+
 static void init_xa2_vtables(void) {
     if (g_xa2_vtbl_init) return;
+    /* Exact XAudio2 2.7 (DirectX SDK June 2010) IXAudio2 COM vtable used by Fallout 4 1.10.163 */
     for (int i = 0; i < 20; ++i) g_xa2_vtbl[i] = (void *)xa2_stub_ok;
-    g_xa2_vtbl[0] = (void *)xa2_qi;
-    g_xa2_vtbl[1] = (void *)xa2_addref;
-    g_xa2_vtbl[2] = (void *)xa2_release;
-    g_xa2_vtbl[5] = (void *)xa2_create_source_voice;    /* IXAudio2::CreateSourceVoice */
-    g_xa2_vtbl[7] = (void *)xa2_create_mastering_voice; /* IXAudio2::CreateMasteringVoice */
-    g_xa2_vtbl[8] = (void *)xa2_start_engine;           /* IXAudio2::StartEngine */
-    g_xa2_vtbl[9] = (void *)xa2_stop_engine;            /* IXAudio2::StopEngine */
+    g_xa2_vtbl[0]  = (void *)xa2_qi;
+    g_xa2_vtbl[1]  = (void *)xa2_addref;
+    g_xa2_vtbl[2]  = (void *)xa2_release;
+    g_xa2_vtbl[3]  = (void *)xa2_get_device_count;       /* IXAudio2::GetDeviceCount */
+    g_xa2_vtbl[4]  = (void *)xa2_get_device_details;     /* IXAudio2::GetDeviceDetails */
+    g_xa2_vtbl[5]  = (void *)xa2_initialize;             /* IXAudio2::Initialize */
+    g_xa2_vtbl[8]  = (void *)xa2_create_source_voice;    /* IXAudio2::CreateSourceVoice */
+    g_xa2_vtbl[9]  = (void *)xa2_create_submix_voice;    /* IXAudio2::CreateSubmixVoice */
+    g_xa2_vtbl[10] = (void *)xa2_create_mastering_voice; /* IXAudio2::CreateMasteringVoice */
+    g_xa2_vtbl[11] = (void *)xa2_start_engine;           /* IXAudio2::StartEngine */
+    g_xa2_vtbl[12] = (void *)xa2_stop_engine;            /* IXAudio2::StopEngine */
+
+    for (int i = 0; i < 16; ++i) g_xapo_vtbl[i] = (void *)xa2_stub_ok;
+    g_xapo_vtbl[0] = (void *)xa2_qi;
+    g_xapo_vtbl[1] = (void *)xapo_addref;
+    g_xapo_vtbl[2] = (void *)xapo_release;
 
     for (int i = 0; i < 24; ++i) g_mv_vtbl[i] = (void *)xa2_stub_ok;
     g_mv_vtbl[12] = (void *)mv_set_volume;
@@ -486,6 +552,24 @@ int32_t f4_shim_XAudio2Create(void **pp_xaudio2, uint32_t flags, uint32_t proces
     e->ref_count = 1;
     e->running = 1;
     *pp_xaudio2 = e;
+    fprintf(stderr, "[MacFO4] XAudio2Create (2.7 COM -> CoreAudio 48kHz stereo)\n");
+    return 0;
+}
+
+/* Fallout 4 1.10.163 statically-linked XAudio2Create (0x141af4e90) and XAudio2CreateReverb (0x141af4f30) */
+int32_t f4fn_141af4e90(void **pp_xaudio2, uint32_t flags, uint32_t processor) {
+    return f4_shim_XAudio2Create(pp_xaudio2, flags, processor);
+}
+
+int32_t f4fn_141af4f30(void **pp_reverb, uint32_t flags) {
+    (void)flags;
+    init_xa2_vtables();
+    if (!pp_reverb) return (int32_t)0x80070057u;
+    F4XA2Engine *fx = (F4XA2Engine *)f4_rust_calloc(1, sizeof(F4XA2Engine));
+    if (!fx) return (int32_t)0x8007000Eu;
+    fx->vtbl = g_xapo_vtbl;
+    fx->ref_count = 1;
+    *pp_reverb = fx;
     return 0;
 }
 
@@ -566,11 +650,13 @@ int f4_xaudio2_render_mix_test(float *out_peak_l, float *out_peak_r, uint32_t *o
     void *xa2 = NULL, *mv = NULL, *sv = NULL;
     if (f4_shim_XAudio2Create(&xa2, 0, 1) != 0 || !xa2) return -1;
     void **vt = *(void ***)xa2;
-    if (((int32_t (*)(void *, void **, uint32_t, uint32_t, uint32_t, const void *, const void *, uint32_t))vt[7])(
-            xa2, &mv, 2, 48000, 0, NULL, NULL, 0) != 0) return -2;
+    uint32_t dev_count = 0;
+    if (((int32_t (*)(void *, uint32_t *))vt[3])(xa2, &dev_count) != 0 || dev_count != 1) return -2;
+    if (((int32_t (*)(void *, void **, uint32_t, uint32_t, uint32_t, uint32_t, const void *))vt[10])(
+            xa2, &mv, 2, 48000, 0, 0, NULL) != 0) return -2;
 
     F4WaveFormatEx wf = { 1 /* PCM */, 1, 48000, 96000, 2, 16, 0 };
-    if (((int32_t (*)(void *, void **, const F4WaveFormatEx *, uint32_t, float, void *, const void *, const void *))vt[5])(
+    if (((int32_t (*)(void *, void **, const F4WaveFormatEx *, uint32_t, float, void *, const void *, const void *))vt[8])(
             xa2, &sv, &wf, 0, 2.0f, NULL, NULL, NULL) != 0) return -3;
 
     /* Compute 3D stereo pan matrix (Fallout 4 Z-up: facing +Y, emitter to listener's right at +100 X) */

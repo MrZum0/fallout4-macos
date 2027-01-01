@@ -5,6 +5,18 @@
 #define XM_PERMUTE_PS(v, c) _mm_shuffle_ps((v), (v), (c))
 #endif
 namespace DirectX {
+static constexpr uint32_t XM_SWIZZLE_X = 0;
+static constexpr uint32_t XM_SWIZZLE_Y = 1;
+static constexpr uint32_t XM_SWIZZLE_Z = 2;
+static constexpr uint32_t XM_SWIZZLE_W = 3;
+static constexpr uint32_t XM_PERMUTE_0X = 0;
+static constexpr uint32_t XM_PERMUTE_0Y = 1;
+static constexpr uint32_t XM_PERMUTE_0Z = 2;
+static constexpr uint32_t XM_PERMUTE_0W = 3;
+static constexpr uint32_t XM_PERMUTE_1X = 4;
+static constexpr uint32_t XM_PERMUTE_1Y = 5;
+static constexpr uint32_t XM_PERMUTE_1Z = 6;
+static constexpr uint32_t XM_PERMUTE_1W = 7;
 typedef __m128 XMVECTOR;
 typedef const XMVECTOR FXMVECTOR;
 typedef const XMVECTOR GXMVECTOR;
@@ -115,6 +127,7 @@ static inline XMVECTOR XMVectorSubtract(FXMVECTOR a, FXMVECTOR b) { return _mm_s
 static inline XMVECTOR XMVectorMultiply(FXMVECTOR a, FXMVECTOR b) { return _mm_mul_ps(a, b); }
 static inline XMVECTOR XMVectorDivide(FXMVECTOR a, FXMVECTOR b) { return _mm_div_ps(a, b); }
 static inline XMVECTOR XMVectorMultiplyAdd(FXMVECTOR a, FXMVECTOR b, FXMVECTOR c) { return _mm_add_ps(_mm_mul_ps(a, b), c); }
+static inline XMVECTOR XMVectorNegativeMultiplySubtract(FXMVECTOR a, FXMVECTOR b, FXMVECTOR c) { return _mm_sub_ps(c, _mm_mul_ps(a, b)); }
 static inline XMVECTOR XMVectorScale(FXMVECTOR v, float s) { return _mm_mul_ps(v, _mm_set1_ps(s)); }
 static inline XMVECTOR XMVectorNegate(FXMVECTOR v) { return _mm_sub_ps(_mm_setzero_ps(), v); }
 static inline XMVECTOR XMVectorAbs(FXMVECTOR v) { return _mm_setr_ps(fabsf(v.m128_f32[0]), fabsf(v.m128_f32[1]), fabsf(v.m128_f32[2]), fabsf(v.m128_f32[3])); }

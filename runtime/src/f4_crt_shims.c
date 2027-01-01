@@ -436,6 +436,388 @@ extern uint32_t f4_shim_XInputGetCapabilities(uint32_t, uint32_t, void *);
 #define SHIM(n) { #n, (void *)(uintptr_t)&f4_shim_##n }
 #define LIBC(n) { #n, (void *)(uintptr_t)&n }
 
+uint32_t f4_shim_GetKeyboardLayoutNameA(char *out) {
+    if (out) strcpy(out, "00000409");
+    return 1;
+}
+
+typedef struct F4BeginThreadCtx {
+    void (*fn)(void *);
+    void *arg;
+} F4BeginThreadCtx;
+
+static uint32_t f4_beginthread_wrap(void *raw) {
+    F4BeginThreadCtx *c = (F4BeginThreadCtx *)raw;
+    void (*fn)(void *) = c->fn;
+    void *arg = c->arg;
+    free(c);
+    if (fn) fn(arg);
+    return 0;
+}
+
+uintptr_t f4_shim__beginthread(void (*start_address)(void *), uint32_t stack_size, void *arglist) {
+    extern void *f4_shim_CreateThread(void *, size_t, uint32_t (*)(void *), void *, uint32_t, uint32_t *);
+    F4BeginThreadCtx *c = (F4BeginThreadCtx *)malloc(sizeof(F4BeginThreadCtx));
+    if (!c) return (uintptr_t)-1;
+    c->fn = start_address;
+    c->arg = arglist;
+    void *h = f4_shim_CreateThread(NULL, stack_size, f4_beginthread_wrap, c, 0, NULL);
+    if (!h) { free(c); return (uintptr_t)-1; }
+    return (uintptr_t)h;
+}
+
+uintptr_t f4_winimp__beginthread(void (*start_address)(void *), uint32_t stack_size, void *arglist) {
+    return f4_shim__beginthread(start_address, stack_size, arglist);
+}
+
+uint32_t f4_winimp_timeGetDevCaps(uint32_t *caps, uint32_t sz) {
+    extern uint32_t f4_shim_timeGetDevCaps(uint32_t *, uint32_t);
+    return f4_shim_timeGetDevCaps(caps, sz);
+}
+
+/* ---- Scaleform 4.3 Memory::* & AllocInfo::* dispatchers via Fallout4.exe pGlobalHeap (0x146577eb0) ---- */
+extern uintptr_t g_f4_pe_base;
+static inline void *f4_sf_global_heap(void) {
+    if (!g_f4_pe_base) return NULL;
+    return *(void *const *)(g_f4_pe_base + 0x6577eb0ULL);
+}
+
+void *f4_sf_alloc_info_ctor(void *self, uint32_t stat_id, const char *file, uint32_t line) {
+    (void)file; (void)line;
+    if (self) *(uint32_t *)self = stat_id;
+    return self;
+}
+
+void *f4_sf_alloc(size_t size, const void *info) {
+    void *heap = f4_sf_global_heap();
+    if (heap) {
+        typedef void *(*AllocFn)(void *, size_t, const void *);
+        void **vt = *(void ***)heap;
+        if (vt && vt[10]) return ((AllocFn)vt[10])(heap, size, info);
+    }
+    return malloc(size ? size : 16);
+}
+
+void *f4_sf_alloc_noinfo(size_t size) {
+    return f4_sf_alloc(size, NULL);
+}
+
+void *f4_sf_alloc_auto_heap(const void *this_ptr, size_t size, const void *info) {
+    void *heap = f4_sf_global_heap();
+    if (heap) {
+        typedef void *(*AllocAutoFn)(void *, const void *, size_t, const void *);
+        void **vt = *(void ***)heap;
+        if (vt && vt[14]) return ((AllocAutoFn)vt[14])(heap, this_ptr, size, info);
+    }
+    return malloc(size ? size : 16);
+}
+
+void *f4_sf_alloc_auto_heap_noinfo(const void *this_ptr, size_t size) {
+    return f4_sf_alloc_auto_heap(this_ptr, size, NULL);
+}
+
+void *f4_sf_alloc_in_heap(void *heap, size_t size, const void *info) {
+    if (!heap) heap = f4_sf_global_heap();
+    if (heap) {
+        typedef void *(*AllocFn)(void *, size_t, const void *);
+        void **vt = *(void ***)heap;
+        if (vt && vt[10]) return ((AllocFn)vt[10])(heap, size, info);
+    }
+    return malloc(size ? size : 16);
+}
+
+void *f4_sf_alloc_in_heap_noinfo(void *heap, size_t size) {
+    return f4_sf_alloc_in_heap(heap, size, NULL);
+}
+
+void *f4_sf_realloc(void *old_ptr, size_t new_size) {
+    void *heap = f4_sf_global_heap();
+    if (heap) {
+        typedef void *(*ReallocFn)(void *, void *, size_t);
+        void **vt = *(void ***)heap;
+        if (vt && vt[11]) return ((ReallocFn)vt[11])(heap, old_ptr, new_size);
+    }
+    return realloc(old_ptr, new_size ? new_size : 16);
+}
+
+void f4_sf_free(void *ptr) {
+    if (!ptr) return;
+    void *heap = f4_sf_global_heap();
+    if (heap) {
+        typedef void (*FreeFn)(void *, void *);
+        void **vt = *(void ***)heap;
+        if (vt && vt[12]) { ((FreeFn)vt[12])(heap, ptr); return; }
+    }
+    free(ptr);
+}
+
+void *f4_sf_alloc_gh(const void *ignored_heap_addr, size_t size) {
+    (void)ignored_heap_addr;
+    return f4_sf_alloc(size, NULL);
+}
+
+int f4_sf_return_true(void) { return 1; }
+void f4_sf_noop(void) {}
+
+void f4_sf_resourcelib_pinset_check_expand(void *self, void *pmemAddr) {
+    typedef void (*SetCapFn)(void *, void *, size_t);
+    SetCapFn fn = (SetCapFn)f4_lookup_native_fn(0x1421294d0ULL);
+    if (!self || !fn) return;
+    struct { size_t EntryCount; size_t SizeMask; } *tbl = *(void **)self;
+    if (!tbl) {
+        fn(self, pmemAddr, 8);
+    } else if (tbl->EntryCount * 5 > (tbl->SizeMask + 1) * 4) {
+        fn(self, pmemAddr, (tbl->SizeMask + 1) * 2);
+    }
+}
+
+void f4_sf_fontmgr_check_expand(void *self, void *pmemAddr) {
+    typedef void (*SetCapFn)(void *, void *, size_t);
+    SetCapFn fn = (SetCapFn)f4_lookup_native_fn(0x1422e1bc0ULL);
+    if (!self || !fn) return;
+    struct { size_t EntryCount; size_t SizeMask; } *tbl = *(void **)self;
+    if (!tbl) {
+        fn(self, pmemAddr, 8);
+    } else if (tbl->EntryCount * 5 > (tbl->SizeMask + 1) * 4) {
+        fn(self, pmemAddr, (tbl->SizeMask + 1) * 2);
+    }
+}
+
+size_t f4_sf_string_get_size(const void *self) {
+    if (!self) return 0;
+    uintptr_t raw = *(const uintptr_t *)self & ~(uintptr_t)3;
+    if (!raw) return 0;
+    return (*(const size_t *)raw) & 0x7fffffffffffffffULL;
+}
+
+const char *f4_sf_string_to_cstr(const void *self) {
+    if (!self) return "";
+    uintptr_t raw = *(const uintptr_t *)self & ~(uintptr_t)3;
+    if (!raw) return "";
+    return (const char *)(raw + 12); /* Size (8) + volatile int32_t RefCount (4) -> Data[] */
+}
+
+void *f4_sf_nocasekey_ctor(void *self, const void *str_ref) {
+    if (self) *(const void **)self = str_ref;
+    return self;
+}
+
+int f4_sf_hashset_entry_is_empty(const void *self) {
+    return (self && *(const int64_t *)self == -2) ? 1 : 0;
+}
+
+void f4_sf_hashset_entry_set_cached_hash(void *self, size_t hash) {
+    if (self) *((size_t *)self + 1) = hash;
+}
+
+size_t f4_sf_hashset_entry_get_cached_hash(const void *self, size_t mask) {
+    return self ? (*((const size_t *)self + 1) & mask) : 0;
+}
+
+void f4_sf_hashset_entry_clear(void *self) {
+    if (self) *(int64_t *)self = -2;
+}
+
+void *f4_sf_entry_data_ctor(void *self, uint32_t type, uint16_t flags) {
+    if (self) {
+        uint16_t *p = (uint16_t *)((uint8_t *)self + 8);
+        p[0] = (uint16_t)type;
+        p[1] = flags;
+    }
+    return self;
+}
+
+void *f4_sf_statebag_vcall_get(void *self, int id) {
+    if (!self) return NULL;
+    void **vt = *(void ***)self;
+    if (!vt || !vt[3]) return NULL;
+    typedef void *(*GetFn)(void *, int);
+    return ((GetFn)vt[3])(self, id);
+}
+
+void f4_sf_statebag_vcall_get_states(void *self, void *pstates, const void *types, uint32_t count) {
+    if (!self) return;
+    void **vt = *(void ***)self;
+    if (!vt || !vt[4]) return;
+    typedef void (*GetStatesFn)(void *, void *, const void *, uint32_t);
+    ((GetStatesFn)vt[4])(self, pstates, types, count);
+}
+
+int f4_shim__wcsicmp(const uint16_t *a, const uint16_t *b) {
+    if (a == b) return 0;
+    if (!a) return -1;
+    if (!b) return 1;
+    while (*a && *b) {
+        uint16_t ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    return (int)*a - (int)*b;
+}
+int f4_winimp__wcsicmp(const uint16_t *a, const uint16_t *b) {
+    return f4_shim__wcsicmp(a, b);
+}
+
+uint64_t f4_shim__strtoui64(const char *str, char **endptr, int base) {
+    return str ? (uint64_t)strtoull(str, endptr, base) : 0ULL;
+}
+uint64_t f4_winimp__strtoui64(const char *str, char **endptr, int base) {
+    return f4_shim__strtoui64(str, endptr, base);
+}
+
+/* Safety shims for f4g_141610df0 ClipGeneratorData scrap hash map placeholders */
+uint32_t f4_dat_141615900_pow2(uint32_t n) {
+    if (n == 0) return 0;
+    uint32_t cap = 1;
+    for (uint32_t i = 0; i < 31 && cap < n; ++i) cap <<= 1;
+    return cap;
+}
+
+void *f4_dat_141615900_scrap(void *heap, uint64_t size) {
+    typedef void *(*GetScrapFn)(void *);
+    typedef void *(*ScrapAllocFn)(void *, uint64_t, uint64_t);
+    if (!heap) {
+        GetScrapFn get_scrap = (GetScrapFn)f4_lookup_native_fn(0x141b0e470ULL);
+        void *mm = f4_pe_va_to_host(0x1438cc980ULL);
+        if (get_scrap && mm) heap = get_scrap(mm);
+    }
+    ScrapAllocFn alloc_fn = (ScrapAllocFn)f4_lookup_native_fn(0x141b13f70ULL);
+    if (heap && alloc_fn) return alloc_fn(heap, size, 16);
+    return calloc(1, size ? (size_t)size : 16);
+}
+
+void f4_dat_141616a60_scrapfree(void *heap, void *ptr) {
+    typedef void (*ScrapFreeFn)(void *, void *);
+    if (!ptr) return;
+    ScrapFreeFn free_fn = (ScrapFreeFn)f4_lookup_native_fn(0x141b14580ULL);
+    if (heap && free_fn) { free_fn(heap, ptr); return; }
+}
+
+/* ---- Generic BSTArrayAllocatorFunctor runtime handlers (Fallout 4 MemoryManager ABI) ---- */
+static void *f4_bst_mm_alloc(size_t bytes) {
+    typedef void *(*AllocFn)(size_t);
+    if (bytes == 0) bytes = 16;
+    AllocFn fn = (AllocFn)f4_lookup_native_fn(0x1400030d0ULL);
+    if (fn) return fn(bytes);
+    return malloc(bytes);
+}
+
+static void f4_bst_mm_free(void *ptr) {
+    typedef void (*FreeFn)(void *);
+    if (!ptr) return;
+    FreeFn fn = (FreeFn)f4_lookup_native_fn(0x140003110ULL);
+    if (fn) { fn(ptr); return; }
+    free(ptr);
+}
+
+static void f4_bst_copy_split(uint8_t *dst, const uint8_t *src,
+                              uint32_t curSize, uint32_t frontCopy,
+                              uint32_t frontSkip, uint32_t elemSize) {
+    if (!dst || !src || curSize == 0 || elemSize == 0) return;
+    if (frontCopy > curSize) frontCopy = curSize;
+    if (frontCopy > 0) {
+        memcpy(dst, src, (size_t)frontCopy * elemSize);
+    }
+    if (curSize > frontCopy) {
+        memcpy(dst + (size_t)(frontCopy + frontSkip) * elemSize,
+               src + (size_t)frontCopy * elemSize,
+               (size_t)(curSize - frontCopy) * elemSize);
+    }
+}
+
+typedef struct {
+    uint32_t capacity;
+    uint32_t pad;
+    void *heap;
+} F4BSTSmallAlloc;
+
+typedef struct {
+    void *data;
+    uint32_t capacity;
+} F4BSTHeapAlloc;
+
+uint8_t f4_bst_small_alloc(void *functor, uint32_t num, uint32_t elemSize) {
+    if (!functor) return 0;
+    F4BSTSmallAlloc *a = *(F4BSTSmallAlloc **)((uint8_t *)functor + 8);
+    if (!a) return 0;
+    uint32_t cap = num ? num : 1u;
+    void *buf = f4_bst_mm_alloc((size_t)cap * (elemSize ? elemSize : 1u));
+    if (!buf) return 0;
+    a->heap = buf;
+    a->capacity = cap & 0x7FFFFFFFu;
+    return 1;
+}
+
+uint8_t f4_bst_small_realloc(void *functor, uint32_t minNewSize, uint32_t curSize,
+                             uint32_t frontCopy, uint32_t frontSkip, uint32_t elemSize) {
+    if (!functor) return 0;
+    F4BSTSmallAlloc *a = *(F4BSTSmallAlloc **)((uint8_t *)functor + 8);
+    if (!a) return 0;
+    uint32_t oldCap = a->capacity & 0x7FFFFFFFu;
+    int wasLocal = (a->capacity & 0x80000000u) != 0;
+    uint8_t *oldData = wasLocal ? (uint8_t *)&a->heap : (uint8_t *)a->heap;
+    uint32_t newCap = oldCap ? (oldCap * 2u) : 4u;
+    if (newCap < minNewSize) newCap = minNewSize;
+    uint8_t *newBuf = (uint8_t *)f4_bst_mm_alloc((size_t)newCap * (elemSize ? elemSize : 1u));
+    if (!newBuf) return 0;
+    f4_bst_copy_split(newBuf, oldData, curSize, frontCopy, frontSkip, elemSize);
+    if (!wasLocal && oldData) f4_bst_mm_free(oldData);
+    a->heap = newBuf;
+    a->capacity = newCap & 0x7FFFFFFFu;
+    return 1;
+}
+
+void f4_bst_small_dealloc(void *functor) {
+    if (!functor) return;
+    F4BSTSmallAlloc *a = *(F4BSTSmallAlloc **)((uint8_t *)functor + 8);
+    if (!a) return;
+    if (!(a->capacity & 0x80000000u) && a->heap) f4_bst_mm_free(a->heap);
+    a->heap = NULL;
+    a->capacity = 0;
+}
+
+uint8_t f4_bst_heap_alloc(void *functor, uint32_t num, uint32_t elemSize) {
+    if (!functor) return 0;
+    F4BSTHeapAlloc *a = *(F4BSTHeapAlloc **)((uint8_t *)functor + 8);
+    if (!a) return 0;
+    uint32_t cap = num ? num : 1u;
+    void *buf = f4_bst_mm_alloc((size_t)cap * (elemSize ? elemSize : 1u));
+    if (!buf) return 0;
+    a->data = buf;
+    a->capacity = cap;
+    return 1;
+}
+
+uint8_t f4_bst_heap_realloc(void *functor, uint32_t minNewSize, uint32_t curSize,
+                            uint32_t frontCopy, uint32_t frontSkip, uint32_t elemSize) {
+    if (!functor) return 0;
+    F4BSTHeapAlloc *a = *(F4BSTHeapAlloc **)((uint8_t *)functor + 8);
+    if (!a) return 0;
+    uint32_t oldCap = a->capacity;
+    uint8_t *oldData = (uint8_t *)a->data;
+    uint32_t newCap = oldCap ? (oldCap * 2u) : 4u;
+    if (newCap < minNewSize) newCap = minNewSize;
+    uint8_t *newBuf = (uint8_t *)f4_bst_mm_alloc((size_t)newCap * (elemSize ? elemSize : 1u));
+    if (!newBuf) return 0;
+    f4_bst_copy_split(newBuf, oldData, curSize, frontCopy, frontSkip, elemSize);
+    if (oldData) f4_bst_mm_free(oldData);
+    a->data = newBuf;
+    a->capacity = newCap;
+    return 1;
+}
+
+void f4_bst_heap_dealloc(void *functor) {
+    if (!functor) return;
+    F4BSTHeapAlloc *a = *(F4BSTHeapAlloc **)((uint8_t *)functor + 8);
+    if (!a) return;
+    if (a->data) f4_bst_mm_free(a->data);
+    a->data = NULL;
+    a->capacity = 0;
+}
+
+extern int f4_shim_GetOverlappedResult(void *, void *, uint32_t *, int);
+const F4IatShimEntry *f4_get_iat_shims(size_t *out_count);
 static const F4IatShimEntry kIatShims[] = {
     SHIM(Sleep), SHIM(SleepEx), SHIM(SwitchToThread), SHIM(GetLastError), SHIM(SetLastError),
     SHIM(GetCurrentThreadId), SHIM(GetCurrentThread), SHIM(GetCurrentProcess), SHIM(GetCurrentProcessId),
@@ -492,7 +874,7 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(GetTempPathA), SHIM(SHCreateDirectoryExA),
     SHIM(timeGetTime), SHIM(timeBeginPeriod), SHIM(timeEndPeriod),
     SHIM(GetUserDefaultLCID), SHIM(GetACP), SHIM(GetLocaleInfoA),
-    SHIM(_stricmp), SHIM(_strnicmp), SHIM(_strlwr_s), SHIM(_strupr_s), SHIM(lstrlenA), SHIM(lstrlenW), SHIM(lstrcmpA),
+    SHIM(_stricmp), SHIM(_strnicmp), SHIM(_wcsicmp), SHIM(_strtoui64), SHIM(_strlwr_s), SHIM(_strupr_s), SHIM(lstrlenA), SHIM(lstrlenW), SHIM(lstrcmpA),
     SHIM(_finite), SHIM(_isnan), SHIM(_errno), SHIM(_access), SHIM(_aligned_malloc), SHIM(_aligned_free),
     SHIM(_Xtime_get_ticks), SHIM(_wassert), SHIM(_splitpath_s), SHIM(_time64),
     SHIM(__crtGetShowWindowMode), SHIM(_amsg_exit), SHIM(_cexit), SHIM(_ismbblead),
@@ -515,6 +897,7 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(_onexit), SHIM(_lock), SHIM(_unlock), SHIM(__dllonexit), SHIM(__iob_func),
     SHIM(_itoa_s), SHIM(_ftime64), SHIM(_gmtime64), SHIM(__security_check_cookie),
     SHIM(CoInitializeSecurity), SHIM(CoSetProxyBlanket), SHIM(timeGetDevCaps),
+    SHIM(_beginthread), SHIM(GetKeyboardLayoutNameA), SHIM(GetOverlappedResult),
     { "__set_app_type", (void *)(uintptr_t)&f4_winimp___set_app_type },
     { "__setusermatherr", (void *)(uintptr_t)&f4_winimp___setusermatherr },
     { "_configthreadlocale", (void *)(uintptr_t)&f4_winimp__configthreadlocale },

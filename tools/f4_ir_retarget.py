@@ -22,6 +22,7 @@ Key transformations:
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -72,7 +73,7 @@ SHIM_PREFIX_FUNCS = {
     'WaitForSingleObject', 'WaitForSingleObjectEx', 'WaitForMultipleObjects', 'CloseHandle',
     'VirtualAlloc', 'VirtualFree', 'VirtualProtect',
     'GetProcessHeap', 'HeapAlloc', 'HeapFree', 'GlobalAlloc', 'GlobalFree', 'GlobalLock', 'GlobalUnlock',
-    'CreateFileA', 'CreateFileW', 'ReadFile', 'WriteFile', 'DeleteFileA', 'DeleteFileW',
+    'CreateFileA', 'CreateFileW', 'ReadFile', 'WriteFile', 'GetOverlappedResult', 'DeleteFileA', 'DeleteFileW',
     'CreateDirectoryA', 'CreateDirectoryW', 'CopyFileA', 'FlushFileBuffers', 'SetEndOfFile',
     'SetFilePointer', 'SetFilePointerEx', 'GetFileSize', 'GetFileSizeEx',
     'GetFileAttributesA', 'GetFileAttributesExA', 'GetFileAttributesW', 'SetFileAttributesA',
@@ -115,7 +116,8 @@ SHIM_PREFIX_FUNCS = {
     'sprintf_s', 'vsprintf_s', '_vsnprintf_s', 'vsnprintf_s', 'sscanf_s', 'fopen_s', 'freopen_s', 'bsearch_s',
     'GetUserNameA', 'GetUserNameW', 'GetComputerNameA', 'GetVersionExA', 'GetCommandLineA',
     'GetEnvironmentVariableA', 'SetCurrentDirectoryA', 'GetTempPathA', 'SHCreateDirectoryExA',
-    'timeGetTime', 'timeBeginPeriod', 'timeEndPeriod', 'GetUserDefaultLCID', 'GetACP', 'GetLocaleInfoA',
+    'timeGetTime', 'timeBeginPeriod', 'timeEndPeriod', 'timeGetDevCaps', '_beginthread', 'GetKeyboardLayoutNameA',
+    'GetUserDefaultLCID', 'GetACP', 'GetLocaleInfoA',
     '_stricmp', '_strnicmp', '_strlwr_s', '_strupr_s', '_wassert', '_errno',
     '_finite', '_isnan', '_aligned_malloc', '_aligned_free', '_splitpath_s',
     '_Xtime_get_ticks', '_access', '_ismbblead', '_cexit', '_amsg_exit', '_acmdln', '_time64',
@@ -216,7 +218,10 @@ def build_symbol_rewrite_map(unit: dict) -> tuple[dict[str, str], list[tuple[str
                 # (while raw __imp_ slot reads still point at live PE IAT memory!)
                 rewrite[sym] = f'f4dat_{addr}'
                 if base and base not in rewrite:
-                    rewrite[base] = f'f4_winimp_{sanitize_macho_ident(base)[:96]}'
+                    san_b = sanitize_macho_ident(base)
+                    if len(san_b) > 96:
+                        san_b = f'{san_b[:83]}_{hashlib.sha1(base.encode("utf-8")).hexdigest()[:12]}'
+                    rewrite[base] = f'f4_winimp_{san_b}'
         elif F4_PE_CODE_START <= va < F4_PE_DATA_START:
             # Every address in .text (0x140001000..0x142c16fff) is an executable function
             # (even when f4_decomp refers to a function callback address as `extern char DAT_140d...`).
@@ -448,15 +453,180 @@ def _rewrite_msvc_sret_abi(text: str) -> str:
 
     if sret_ret_fns:
         fn_alt = '|'.join(re.escape(f) for f in sorted(sret_ret_fns, key=len, reverse=True))
+        _sret_ign_n = [0]
+        def _repl_sret_call(m: re.Match) -> str:
+            indent, call_head, call_tail = m.group(1), m.group(2), m.group(3)
+            k = _sret_ign_n[0]
+            _sret_ign_n[0] += 1
+            return f'{indent}%__f4_sret_ign_{k} = {call_head}ptr{call_tail}'
         text = re.sub(
-            rf'(\b(?:(?:tail|musttail|notail)\s+)?(?:call|invoke)\b[^@\n]*?\s)void(\s+@(?:{fn_alt})\s*\()',
-            r'\1ptr\2',
+            rf'(?m)^([ \t]*)((?:(?:tail|musttail|notail)\s+)?(?:call|invoke)\b[^@\n]*?\s)void(\s+@(?:{fn_alt})\s*\()',
+            _repl_sret_call,
             text,
         )
 
     text = re.sub(r'\binreg\s+(?=[^,)\n]*\bsret\()', '', text)
     text = re.sub(r'\s*\bsret\([^)]*\)', '', text)
     return text
+
+
+def _preserve_indirect_tail_thunk_args(text: str) -> str:
+    """Prevent LLVM's ARM64 register allocator from picking `x1..x7` as the indirect branch
+    target (`br x1`..`br x7`) inside decompiled vtable tail-jump thunks whose C++ signature
+    in `f4_decomp` omitted forwarded arguments (e.g. `FUN_141e21040(__int64 a0) { ((vc0*)a0)->s2(); }`
+    or `FUN_1422f39a0(self, amount) { self->counter += amount; self->listener->unk20(); }` where
+    x64 `jmp [rax+off]` preserves live argument registers `rdx/r8/r9`, whereas ARM64 `tcGPR64`
+    allocates `x1..x7` FIRST for `br xN` and clobbers forwarded arguments!).
+
+    For any leaf function (no allocas, no non-intrinsic calls) with indirect `tail call`s:
+    - Forward any caller GPR parameters `k` (`len(call_args) <= k < n_params`) through the call,
+      and pad remaining unused GPR slots (`max(len(call_args), n_params) .. 7`) with `%__f4p_k`
+      added to the function header.
+    - This forces LLVM's ARM64 backend to emit `br x8`/`br x16` with zero extra instructions
+      and preserves all 8 GPR argument registers (`x0..x7`) intact!
+    """
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    re_ind_tail = re.compile(
+        r'^(\s*(?:%[^\s=]+\s*=\s*)?(?:tail|musttail)\s+call\b[^@\n]*?\s%[A-Za-z0-9_.$]+\s*\()'
+    )
+    re_any_call = re.compile(r'\b(?:call|invoke)\b')
+    re_pure_intrinsic = re.compile(
+        r'\b(?:tail\s+)?call\b[^@\n]*?@llvm\.(?:u?max|u?min|s?max|s?min|abs|ctlz|cttz|ctpop|'
+        r'bitreverse|bswap|fshl|fshr|[us](?:add|sub|mul)\.(?:sat|with\.overflow)|'
+        r'assume|expect|lifetime\.|dbg\.|fabs|copysign)\b'
+    )
+    scalar_types = {'ptr', 'i1', 'i8', 'i16', 'i32', 'i64'}
+
+    def _split_top_level(s: str) -> list[str]:
+        if not s.strip():
+            return []
+        parts: list[str] = []
+        depth = 0
+        cur: list[str] = []
+        for ch in s:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+            if ch == ',' and depth == 0:
+                parts.append(''.join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+        if cur:
+            parts.append(''.join(cur))
+        return parts
+
+    while i < n:
+        ln = lines[i]
+        if ln.startswith('define ') and '@f4fn_' in ln:
+            buf = [ln]
+            i += 1
+            while i < n:
+                buf.append(lines[i])
+                if lines[i].rstrip() == '}':
+                    i += 1
+                    break
+                i += 1
+
+            hdr = buf[0]
+            body = buf[1:-1]
+            rewritten = False
+            if 1 <= len(body) <= 120:
+                has_alloca = any(' alloca ' in bl for bl in body)
+                if not has_alloca:
+                    ind_idxs = []
+                    other_call = False
+                    for bi, bl in enumerate(body):
+                        if re_any_call.search(bl):
+                            if re_ind_tail.match(bl):
+                                ind_idxs.append(bi)
+                            elif re_pure_intrinsic.search(bl):
+                                continue
+                            else:
+                                other_call = True
+                                break
+                    if ind_idxs and not other_call:
+                        m_fn = re.search(r'@(f4fn_[0-9a-fA-F]+)\s*\(', hdr)
+                        open_p = (m_fn.end() - 1) if m_fn else -1
+                        close_p = _find_matching_paren(hdr, open_p) if open_p >= 0 else -1
+                        fn_name = m_fn.group(1) if m_fn else ''
+                        # Avoid signature mismatch if another function in the same TU directly calls this fn
+                        has_intra_call = bool(
+                            fn_name and re.search(rf'\b(?:call|invoke)\b[^@\n]*?@{re.escape(fn_name)}\s*\(', text)
+                        )
+                        if close_p > open_p and not has_intra_call:
+                            params_str = hdr[open_p + 1:close_p]
+                            bad_toks = ('...', 'byval', 'inalloca', 'sret', 'float', 'double', '<', '{', '[')
+                            if not any(bt in params_str for bt in bad_toks):
+                                p_parts = _split_top_level(params_str)
+                                n_params = len(p_parts)
+                                # Parse each existing parameter's scalar type and SSA name (handling unnamed params)
+                                parsed_params: list[tuple[str, str]] = []
+                                params_ok = (0 <= n_params <= 7)
+                                unnamed_idx = 0
+                                for pp in p_parts:
+                                    toks = pp.strip().split()
+                                    if not toks or toks[0] not in scalar_types:
+                                        params_ok = False
+                                        break
+                                    ptype = toks[0]
+                                    if toks[-1].startswith('%'):
+                                        pname = toks[-1]
+                                        if pname == f'%{unnamed_idx}':
+                                            unnamed_idx += 1
+                                    else:
+                                        pname = f'%{unnamed_idx}'
+                                        unnamed_idx += 1
+                                    parsed_params.append((ptype, pname))
+
+                                if params_ok:
+                                    can_pad = True
+                                    need_any = False
+                                    new_body = list(body)
+                                    for bi in ind_idxs:
+                                        bl = new_body[bi]
+                                        m_ic = re_ind_tail.match(bl)
+                                        c_open = m_ic.end() - 1
+                                        c_close = _find_matching_paren(bl, c_open)
+                                        if c_close <= c_open:
+                                            can_pad = False
+                                            break
+                                        c_args_str = bl[c_open + 1:c_close]
+                                        if any(bt in c_args_str for bt in ('...', 'byval', 'float', 'double', '<', '{', '[')):
+                                            can_pad = False
+                                            break
+                                        c_parts = _split_top_level(c_args_str)
+                                        n_call = len(c_parts)
+                                        if n_call >= 8:
+                                            continue
+                                        need_any = True
+                                        pad_args: list[str] = []
+                                        for k in range(n_call, 8):
+                                            if k < n_params:
+                                                pt, pn = parsed_params[k]
+                                                pad_args.append(f'{pt} {pn}')
+                                            else:
+                                                pad_args.append(f'i64 %__f4p_{k}')
+                                        sep = ', ' if c_args_str.strip() else ''
+                                        new_body[bi] = bl[:c_close] + sep + ', '.join(pad_args) + bl[c_close:]
+                                    if can_pad and need_any:
+                                        hdr_extra = ', '.join(f'i64 %__f4p_{k}' for k in range(n_params, 8))
+                                        sep = ', ' if params_str.strip() else ''
+                                        new_hdr = hdr[:close_p] + sep + hdr_extra + hdr[close_p:]
+                                        out.append(new_hdr)
+                                        out.extend(new_body)
+                                        out.append(buf[-1])
+                                        rewritten = True
+            if not rewritten:
+                out.extend(buf)
+        else:
+            out.append(ln)
+            i += 1
+    return ''.join(out)
 
 
 def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple[str, str]]]:
@@ -506,7 +676,11 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
             if m_dat:
                 h = m_dat.group(1).lower()
                 return ('@f4fn_' if (F4_PE_CODE_START <= int(h, 16) < F4_PE_DATA_START) else '@f4dat_') + h
-            return '@f4mangled_' + sanitize_macho_ident(clean)[:120]
+            san = sanitize_macho_ident(clean)
+            if len(san) > 120:
+                h = hashlib.sha1(clean.encode('utf-8')).hexdigest()[:12]
+                return f'@f4mangled_{san[:107]}_{h}'
+            return '@f4mangled_' + san
         # Handle unmangled `extern "C"` Fallout 4 address symbols (e.g. `DAT_146a8c9c0`, `g_146a8cb20`, `FUN_140d35930`)
         m_c_fun = re.match(r'^FUN_(1[0-9a-fA-F]{8})$', clean)
         if m_c_fun:
@@ -533,12 +707,32 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
     # Preserve Win64 MSVC `sret` register placement (`x0`/`x1`) & `x0` return value on macOS ARM64
     text = _rewrite_msvc_sret_abi(text)
 
-    # Deduplicate external global & function declarations and soften internal helper linkage
+    # Fix Apple Silicon variadic ABI mismatch on Ghidra/f4_decomp `typedef uint64_t vfunc_t(...);`
+    # / `code_t(...)` indirect calls. On Windows x64/ARM64 variadic args pass in registers,
+    # whereas macOS arm64 puts all `...` args on the stack (`[sp]`). Bare `(...)` with zero fixed
+    # params only appears in untyped indirect function pointers (real C variadics like printf
+    # always have >=1 fixed parameter); stripping `(...) ` passes all args in x0..x7 / d0..d7!
+    text = re.sub(r'(\b(?:call|invoke)\b[^@\n%]*?)\(\.\.\.\)\s+([%@])', r'\1\2', text)
+
+    # Preserve GPR argument registers (`x0..x7`) across short indirect vtable tail-jump thunks
+    text = _preserve_indirect_tail_thunk_args(text)
+
+    # Deduplicate external global & function declarations and soften internal helper linkage.
+    # CRITICAL: Only functions explicitly listed in `unit['functions']` (`owned_f4fns`) may be
+    # exported externally as `@f4fn_<addr>`. Other TUs sometimes emit header-inlined copies
+    # (`linkonce_odr`) or simplified Q14 helper bodies (e.g. `f4g_141d0f850.cpp`'s simplified
+    # `CreateVertexBuffer`) for functions owned by another unit; exporting them would let `ld`
+    # silently hijack the authoritative implementation across the entire game!
+    owned_f4fns: set[str] | None = ({macho_sym for _, macho_sym in exported} if unit is not None else None)
     defined_syms: set[str] = set()
     for line in text.splitlines():
         m_fn = re.match(r'^define\b[^@]*@([A-Za-z0-9_$.]+)\s*\(', line)
         if m_fn:
-            defined_syms.add(m_fn.group(1))
+            fn_nm = m_fn.group(1)
+            if owned_f4fns is not None and fn_nm.startswith('f4fn_') and fn_nm not in owned_f4fns:
+                if not re.match(r'^define\s+(?:internal|private|linkonce_odr|available_externally)\b', line):
+                    continue
+            defined_syms.add(fn_nm)
             continue
         m_g = re.match(r'^@([A-Za-z0-9_$.]+)\s*=\s*(.+)$', line)
         if m_g and not m_g.group(2).lstrip().startswith('external'):
@@ -602,15 +796,57 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
                             if li < ln_total:
                                 li += 1
                             continue
-                        seen_def_fns.add(fn_name)
-                        # Exported f4fn_* functions MUST have external weak_odr linkage (even if
-                        # authored inside an anonymous `namespace { ... }` in f4_decomp!) so cross-unit
-                        # calls and PE .reloc vtable patching always resolve to native ARM64 code!
-                        if fn_name.startswith('f4fn_'):
+                        if owned_f4fns is not None and fn_name.startswith('f4fn_') and fn_name not in owned_f4fns:
+                            if re.match(r'^define\s+(?:internal|private)\b', line):
+                                # Truly TU-internal non-owned helper: keep private so it never hijacks external symbols!
+                                seen_def_fns.add(fn_name)
+                                line = re.sub(r'^define\s+(?:internal|private)\s+', 'define internal ', line)
+                            else:
+                                # Non-owned external / linkonce_odr / available_externally helper body:
+                                # drop body and declare external so both this TU and external callers
+                                # invoke the real authoritative owner (preventing stub-calling inline
+                                # copies like FillStyleSwfReader::Read in f4g_14231c840.cpp from
+                                # shadowing the full authoritative implementation!).
+                                while li < ln_total and lines_all[li].rstrip() != '}':
+                                    li += 1
+                                if li < ln_total:
+                                    li += 1
+                                if fn_name not in seen_declares:
+                                    at_pos = line.find('@' + fn_name)
+                                    open_p = line.find('(', at_pos) if at_pos >= 0 else -1
+                                    close_p = _find_matching_paren(line, open_p) if open_p >= 0 else -1
+                                    if close_p > open_p:
+                                        hdr = line[:open_p]
+                                        hdr = re.sub(r'^define\s+', 'declare ', hdr)
+                                        hdr = re.sub(r'\b(?:dso_local|dso_preemptable|weak_odr|weak|external|internal|private|linkonce_odr|available_externally|hidden|protected|local_unnamed_addr|unnamed_addr)\s+', '', hdr)
+                                        params = re.sub(r'\s+%(?:[0-9A-Za-z_.$]+|"[^"]+")(?=\s*(?:,|$))', '', line[open_p + 1:close_p])
+                                        seen_declares.add(fn_name)
+                                        out_lines.append(f'{hdr}({params})')
+                                continue
+                        elif fn_name.startswith('f4fn_'):
+                            # Exported owned f4fn_* functions MUST have external weak_odr linkage (even if
+                            # authored inside an anonymous `namespace { ... }` in f4_decomp!) so cross-unit
+                            # calls and PE .reloc vtable patching always resolve to native ARM64 code!
+                            seen_def_fns.add(fn_name)
                             line = re.sub(r'^define\s+(?:internal|private|linkonce_odr|weak_odr|weak)\s+', 'define ', line)
                             line = 'define weak_odr ' + line[len('define '):]
-                        elif not re.match(r'^define\s+(?:internal|private|linkonce_odr|weak_odr)\b', line):
-                            line = 'define linkonce_odr ' + line[len('define '):]
+                        else:
+                            seen_def_fns.add(fn_name)
+                            if fn_name in (
+                                'f4mangled___2_YAPEAX_K_Z',
+                                'f4mangled___3_YAXPEAX_Z',
+                                'f4mangled___3_YAXPEAX_K_Z',
+                                'f4mangled____U_YAPEAX_K_Z',
+                                'f4mangled____V_YAXPEAX_Z',
+                                'f4mangled____V_YAXPEAX_K_Z',
+                            ):
+                                # Never let a TU-local fake global `operator new`/`delete` (e.g. bnet's
+                                # `DAT_1465a34b8` allocator hook in `f4g_142686ed0.cpp`) hijack global
+                                # C++ `operator new`/`delete` across the entire linked binary!
+                                line = re.sub(r'^define\s+(?:internal|private|linkonce_odr|weak_odr|weak)\s+', 'define ', line)
+                                line = 'define internal ' + line[len('define '):]
+                            elif not re.match(r'^define\s+(?:internal|private|linkonce_odr|weak_odr)\b', line):
+                                line = 'define linkonce_odr ' + line[len('define '):]
         out_lines.append(line)
 
     text = '\n'.join(out_lines) + '\n'
@@ -650,10 +886,16 @@ def compile_ir_to_macho(
     opt_level: str = '-O2',
     deploy_target: str = '14.0',
 ) -> subprocess.CompletedProcess:
+    # Pass 1 (`clang++ -O1/-O2 -S -emit-llvm`) already ran IR optimization per isolated
+    # `f4m_*` namespace. Disable pass-2 IR passes (`-Xclang -disable-llvm-passes`) while
+    # keeping `-O1`/`-O2` ARM64 backend codegen so LLVM never runs InstCombine/Inliner
+    # across intra-TU `@f4fn_*` calls whose decompiled arity differs (e.g. 0-arg JMP thunks
+    # like `f4fn_141baaee0` called with 3 args from `f4fn_141baaf90`).
     cmd = [
         'clang',
         '-target', f'arm64-apple-macos{deploy_target}',
         opt_level,
+        '-Xclang', '-disable-llvm-passes',
         '-Wno-override-module',
         '-c', '-x', 'ir',
         str(mac_ll_path),
