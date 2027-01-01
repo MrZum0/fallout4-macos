@@ -72,7 +72,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
         380.0
     );
 
-    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.8.0)"];
+    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.8.1)"];
     self.bootTitleLabel.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightBold];
     self.bootTitleLabel.textColor = [NSColor colorWithRed:0.25 green:0.96 blue:0.48 alpha:1.0];
     self.bootTitleLabel.frame = NSMakeRect(24, 336, 672, 24);
@@ -267,7 +267,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
                 @"Linked f4_decomp ARM64 functions: %zu\n\n"
                 @"This app bundle was built in Runtime Shell Mode (--skip-decomp).\n"
                 @"To boot Fallout 4's compiled game code on Apple Silicon:\n"
-                @"  1. Re-open MacFO4 Installer.app (v0.8.0+)\n"
+                @"  1. Re-open MacFO4 Installer.app (v0.8.1+)\n"
                 @"  2. Keep 'Compile f4_decomp ARM64 game code' checked (enable 'Full 27,045-unit' for full bring-up)\n"
                 @"  3. Click Install Game (cached automatically for fast rebuilds).",
                 peInfo.valid_1_10_163 ? "1.10.163 verified" : "unverified version",

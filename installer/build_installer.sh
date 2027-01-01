@@ -94,7 +94,7 @@ cat >"$CONTENTS/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.8.0</string>
+	<string>0.8.1</string>
 	<key>CFBundleVersion</key>
 	<string>${COMMIT_SHA}</string>
 	<key>MacFO4CommitSHA</key>

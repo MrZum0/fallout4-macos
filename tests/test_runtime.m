@@ -726,7 +726,7 @@ static void test_win32_user_dxgi_and_pe_addressing(void) {
 
 int main(void) {
     @autoreleasepool {
-        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.8.0) ===\n");
+        printf("=== MacFO4 Native Apple Silicon Runtime Test Suite (v0.8.1) ===\n");
         printf("Core: %s\n", f4_rust_core_version());
         test_pe_loader_data_binding_and_eh();
         test_win32_user_dxgi_and_pe_addressing();

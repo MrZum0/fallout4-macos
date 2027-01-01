@@ -437,7 +437,7 @@ def generate_link_table(manifest: dict, out_c: Path, archive_path: Path | None =
         thunk_map: dict[str, str] = {}
         for s in fn_syms:
             tgt = _resolve_thunk_target(s)
-            if tgt:
+            if tgt and (not tgt.startswith('_f4fn_') or tgt[1:] in defined_syms):
                 thunk_map[s] = tgt
         thunk_syms = list(thunk_map.keys())
         mangled_data_syms = [

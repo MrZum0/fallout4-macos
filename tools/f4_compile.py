@@ -167,7 +167,7 @@ def load_units(
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v18-full27k\0')
+    h.update(b'macfo4-arm64-v19-full27k\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -479,15 +479,27 @@ def _compile_source_to_obj(
                     for cfn in conflicting_externs:
                         esc_cfn = _re.escape(cfn)
                         if cfn == 'TlsGetValue':
+                            def _tls_compat(m):
+                                ret_t = _re.sub(r'\s+', ' ', m.group(2)).strip()
+                                has_extra = bool(m.group(4))
+                                is_void_ptr = ret_t.replace(' ', '') in ('void*', 'LPVOID', 'PVOID')
+                                in_ns = 'namespace f4m_' in patched_src[:m.start()]
+                                if not has_extra and is_void_ptr:
+                                    return f'{m.group(1)} /* [MacFO4 compat: declared by wincompat] */'
+                                if in_ns:
+                                    return (
+                                        f'{m.group(1)} static inline {ret_t} TlsGetValue(unsigned long _f4_a0, ...) '
+                                        f'{{ return ({ret_t})::TlsGetValue(_f4_a0); }}'
+                                    )
+                                if has_extra:
+                                    return (
+                                        f'{m.group(1)} static inline {ret_t} TlsGetValue(unsigned long _f4_a0, void*, void* = 0) '
+                                        f'{{ return ({ret_t})::TlsGetValue(_f4_a0); }}'
+                                    )
+                                return f'{m.group(1)} /* [MacFO4 compat: declared by wincompat] */'
                             patched_src = _re.sub(
-                                r'(?m)(^|;)[ \t]*(?:extern\s+"C"\s*)?(?:__declspec\(dllimport\)\s*)?([A-Za-z_][\w: ]*\*?)\s+(?:__stdcall\s+|_stdcall\s+)?TlsGetValue\s*\(\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*)?)?\)\s*;',
-                                lambda m: (
-                                    f'{m.group(1)} static inline {m.group(2).strip()} TlsGetValue('
-                                    + f'{m.group(3).strip()} _f4_a0'
-                                    + (f', {m.group(4).strip()}' if m.group(4) else '')
-                                    + (f', {m.group(5).strip()}' if m.group(5) else '')
-                                    + f') {{ return ({m.group(2).strip()})::TlsGetValue((unsigned long)_f4_a0); }}'
-                                ),
+                                r'(?m)(^|;)[ \t]*(?:extern\s+"C"\s*)?(?:__declspec\(dllimport\)\s*)?([A-Za-z_][\w: ]*\s*\*?)\s+(?:__stdcall\s+|_stdcall\s+|WINAPI\s+)?TlsGetValue\s*\(\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*)?)?\)\s*;',
+                                _tls_compat,
                                 patched_src,
                             )
                         patched_src = _re.sub(
@@ -521,15 +533,16 @@ def _compile_source_to_obj(
                 if need_global_spec and 'namespace f4m_' in patched_src:
                     # Prefer surgically hoisting ONLY the reported global-scope template specializations
                     # (`error: class template specialization of 'Foo' must occur at global scope`) out
-                    # of `namespace f4m_<hex>` via close/reopen so ALL function/symbol mangled names keep
-                    # their exact `@f4m_<hex>@` namespace qualification!
+                    # of their enclosing `namespace f4m_<hex>` via close/reopen, qualifying any local
+                    # types from `f4m_<hex>` inside the hoisted specialization so ALL function/symbol
+                    # mangled names keep their exact `@f4m_<hex>@` namespace qualification!
                     hoisted = False
-                    ns_matches = list(_re.finditer(r'(?m)^[ \t]*namespace\s+(f4m_[0-9a-fA-F]+)\s*\{', patched_src))
+                    ns_re = _re.compile(r'(?m)^[ \t]*namespace\s+(f4m_[0-9a-fA-F]+)\s*\{')
+                    ns_matches = list(ns_re.finditer(patched_src))
                     global_specs = list(dict.fromkeys(
                         _re.findall(r"template specialization of '([A-Za-z_]\w*)' must occur at global scope", stderr_txt)
                     ))
-                    if len(ns_matches) == 1 and global_specs:
-                        ns_name = ns_matches[0].group(1)
+                    if ns_matches and global_specs:
                         new_p = patched_src
                         for gspec in global_specs:
                             hdr_re = _re.compile(
@@ -540,6 +553,18 @@ def _compile_source_to_obj(
                                 hm = hdr_re.search(new_p, pos)
                                 if not hm:
                                     break
+                                # Find the immediately enclosing `namespace f4m_<hex>` before hm.start()
+                                enc_ns = None
+                                for nm in ns_re.finditer(new_p, 0, hm.start()):
+                                    enc_ns = nm
+                                if not enc_ns:
+                                    pos = hm.end()
+                                    continue
+                                ns_name = enc_ns.group(1)
+                                between = new_p[enc_ns.end():hm.start()]
+                                if _re.search(rf'(?m)^\}}[ \t]*//[ \t]*namespace\s+{_re.escape(ns_name)}\b', between):
+                                    pos = hm.end()
+                                    continue
                                 depth = 1
                                 i = hm.end()
                                 while i < len(new_p) and depth > 0:
@@ -553,12 +578,20 @@ def _compile_source_to_obj(
                                 if i < len(new_p) and new_p[i] == ';':
                                     i += 1
                                 if depth == 0:
-                                    spec_arg = hm.group(1).strip()
-                                    using_decl = ''
-                                    if _re.match(r'^[A-Za-z_]\w*$', spec_arg) and _re.search(rf'\b(?:struct|class|enum|typedef)\s+[^{{;]*\b{_re.escape(spec_arg)}\b', new_p[:hm.start()]):
-                                        using_decl = f'using {ns_name}::{spec_arg};\n'
                                     spec_body = new_p[hm.start():i]
-                                    repl = f'}} // pause {ns_name}\n{using_decl}{spec_body}\nnamespace {ns_name} {{'
+                                    # Qualify local types declared inside `ns_name` prior to this specialization
+                                    # (e.g., `BSPathingRequest`, `MovementMessage`) directly as `ns_name::Type`.
+                                    local_types = set(_re.findall(r'\b(?:struct|class|enum)\s+([A-Za-z_]\w*)\b', between))
+                                    local_types.update(_re.findall(r'\btypedef\s+[^;{}]+?\b([A-Za-z_]\w*)\s*;', between))
+                                    local_types.discard(gspec)
+                                    for lt in sorted(local_types, key=len, reverse=True):
+                                        if lt in spec_body:
+                                            spec_body = _re.sub(
+                                                rf'(?<![A-Za-z0-9_:.>~])\b{_re.escape(lt)}\b',
+                                                f'{ns_name}::{lt}',
+                                                spec_body,
+                                            )
+                                    repl = f'}} // pause {ns_name}\n{spec_body}\nnamespace {ns_name} {{'
                                     new_p = new_p[:hm.start()] + repl + new_p[i:]
                                     pos = hm.start() + len(repl)
                                 else:
