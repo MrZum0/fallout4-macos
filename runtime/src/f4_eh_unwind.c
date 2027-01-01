@@ -93,6 +93,12 @@ static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
                     (unsigned long long)uc->uc_mcontext->__ss.__x[3],
                     (unsigned long long)uc->uc_mcontext->__ss.__x[8],
                     (unsigned long long)uc->uc_mcontext->__ss.__sp);
+            fprintf(stderr, "[MacFO4 FAULT] x19=0x%llx x20=0x%llx x21=0x%llx x22=0x%llx x23=0x%llx\n",
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[19],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[20],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[21],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[22],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[23]);
             /* Scan saved LR slots on stack for f4fn_/f4mangled_ symbols (MSVC IR omits Darwin FP chains) */
             const uintptr_t *sp_p = (const uintptr_t *)(uintptr_t)uc->uc_mcontext->__ss.__sp;
             int found_bt = 0;

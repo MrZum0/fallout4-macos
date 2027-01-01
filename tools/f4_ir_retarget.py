@@ -660,6 +660,13 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
             return match.group(0)
         if clean in rewrite:
             return '@' + rewrite[clean]
+        if '?A0x' in clean:
+            # Clang hashes anonymous namespaces to `@?A0x<8hex>@` whereas f4_decomp unit.json
+            # records them as `@?A0x@`; normalize so anonymous-namespace vtables (e.g.
+            # `??_7PeekStreamReader@?A0x...@6B@` -> 0x142dbcdd8) ALWAYS bind to live PE!
+            anon_norm = re.sub(r'@\?A0x[0-9a-fA-F]+@', '@?A0x@', clean)
+            if anon_norm in rewrite:
+                return '@' + rewrite[anon_norm]
         if clean in MANGLED_SHIM_MAP:
             return '@' + MANGLED_SHIM_MAP[clean]
         if clean in SHIM_PREFIX_FUNCS:

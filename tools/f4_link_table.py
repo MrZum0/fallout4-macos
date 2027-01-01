@@ -163,11 +163,39 @@ F4_PE_IAT_THUNKS: dict[str, str] = {
     'f4mangled__DAT_141615900_pow2__YAII_Z': '_f4_dat_141615900_pow2',
     'f4mangled__DAT_141615900_scrap__YAPEAXPEAVScrapHeap___K_Z': '_f4_dat_141615900_scrap',
     'f4mangled__DAT_141616a60_scrapfree__YAXPEAVScrapHeap__PEAX_Z': '_f4_dat_141616a60_scrapfree',
+    'f4mangled___reserveMore_hkArrayUtil__SAXAEAVhkMemoryAllocator__PEAXH_Z': '_f4fn_1414d7200',
+}
+
+# Static PE .data/.rdata objects whose mangled symbol is occasionally omitted from an individual
+# unit.json `symbols` map (e.g., Havok container allocators, SIMD constants). Bound from the live
+# relocated/vtable-patched PE image during `f4_pe_bind_data_symbols()`.
+F4_PE_MANGLED_DATA_BINDINGS: dict[str, tuple[int, int]] = {
+    'f4mangled__s_alloc_hkContainerTempAllocator__2UAllocator_1_A': (0x14382a4c8, 8),
+    'f4mangled__s_alloc_hkContainerHeapAllocator__2UAllocator_1_A': (0x14382a4d0, 8),
+    'f4mangled__s_alloc_hkContainerDebugAllocator__2UAllocator_1_A': (0x14382a4d8, 8),
+    'f4mangled__g_vectorfConstants__3QBT__m128__B': (0x143828450, 512),
+    'f4mangled__hkVector4Comparison_maskToLastIndex__3QBEB': (0x142dcab90, 16),
+    'f4mangled__hkSse_signMask_hkMath__3QBHB': (0x142db9e00, 16),
+    'f4mangled__hkSse_piOver2_hkMath__3QBHB': (0x142db9e30, 16),
+    'f4mangled__hkSse_floatOne_hkMath__3QBHB': (0x142db9e80, 16),
+    'f4mangled__hkSse_floatTwo_hkMath__3QBHB': (0x142db9e90, 16),
+    'f4mangled__hkSse_floatThree_hkMath__3QBHB': (0x142db9ea0, 16),
+    'f4mangled__hkSse_floatHalf_hkMath__3QBHB': (0x142db9eb0, 16),
+    'f4mangled__g_XMIdentityR3_DirectX__3UXMVECTORF32_1_B': (0x142c48f50, 16),
+    'f4mangled__g_XMOne_DirectX__3UXMVECTORF32_1_B': (0x142c48f60, 16),
+    'f4mangled__g_XMMask3_DirectX__3UXMVECTORI32_1_B': (0x142c49380, 16),
+    'f4mangled__g_XMMask3_DirectX_f4m_1401c5350__3UXMVECTORI32_12_B': (0x142c49380, 16),
+    'f4mangled__g_XMMask3_DirectX_f4m_141dce7b0__3UXMVECTORI32_12_B': (0x142c49380, 16),
+    'f4mangled__g_XMMaskW_DirectX__3UXMVECTORI32_1_B': (0x142c49390, 16),
+    'f4mangled__g_XMMaskW_DirectX_f4m_1401c5350__3UXMVECTORI32_12_B': (0x142c49390, 16),
+    'f4mangled__g_XMMaskW_DirectX_f4m_141dce7b0__3UXMVECTORI32_12_B': (0x142c49390, 16),
+    'f4mangled__hNull___BSUntypedPointerHandle__0BF__04__2V1_B': (0x1438cce04, 4),
 }
 
 # Match MSVC static data globals (@@2/@@3/@@4/??_7/??_R) while excluding global/member
-# `operator new` (`??2` -> `f4mangled___2_`) and `operator delete` (`??3` -> `f4mangled___3_`).
-RE_MANGLED_DATA = re.compile(r'(?<!^f4mangled_)__(?:2|3|4)[A-Z0-9_?]|___7|___R')
+# `operator new`/`delete`, function signatures (`_Z`/`_XZ`), and 12-hex hash suffixes on truncated functions.
+RE_MANGLED_DATA = re.compile(r'(?<!^f4mangled_)__(?:2|3|4)[A-Z][A-Za-z0-9_]*$|___7|___R')
+RE_MANGLED_FN_ACCESS = re.compile(r'__(?:Q|U|S|Y|A|I|C|M|E|G|W)[A-Z]')
 
 
 def collect_unresolved_f4_symbols(
@@ -368,6 +396,8 @@ def generate_link_table(manifest: dict, out_c: Path, archive_path: Path | None =
                 return '_f4_sf_statebag_vcall_get'
             if sym.startswith('f4mangled__FindSlotValues_Slots_AS3_GFx_Scaleform_'):
                 return '_f4fn_14209c690'
+            if sym.startswith('f4mangled__ReleaseInternal_Value_AS3_GFx_Scaleform_f4m_') and sym.endswith('__AEAAXXZ'):
+                return '_f4fn_1420c6890' if 'f4fn_1420c6890' in defined_syms else None
             if sym.startswith('f4mangled__IsEmpty___Hashset') and 'Scaleform' in sym:
                 return '_f4_sf_hashset_entry_is_empty'
             if sym.startswith('f4mangled__SetCachedHash___HashsetCached') and 'Scaleform' in sym:
@@ -410,7 +440,24 @@ def generate_link_table(manifest: dict, out_c: Path, archive_path: Path | None =
             if tgt:
                 thunk_map[s] = tgt
         thunk_syms = list(thunk_map.keys())
-        mangled_data_syms = [s for s in fn_syms if s not in thunk_map and s.startswith('f4mangled_') and RE_MANGLED_DATA.search(s)]
+        mangled_data_syms = [
+            s for s in fn_syms
+            if s not in thunk_map
+            and s.startswith('f4mangled_')
+            and (
+                s in F4_PE_MANGLED_DATA_BINDINGS
+                or (
+                    RE_MANGLED_DATA.search(s)
+                    and not s.endswith(('_Z', '_XZ'))
+                    and not RE_MANGLED_FN_ACCESS.search(s)
+                )
+            )
+        ]
+        for s in mangled_data_syms:
+            if s in F4_PE_MANGLED_DATA_BINDINGS:
+                va, sz = F4_PE_MANGLED_DATA_BINDINGS[s]
+                data_bindings.append((va, s, sz, 0))
+        data_bindings.sort(key=lambda x: x[0])
         stub_syms = [s for s in fn_syms if s not in thunk_map and s not in mangled_data_syms]
         if thunk_syms:
             lines.append('')

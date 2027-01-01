@@ -4,6 +4,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -206,12 +207,28 @@ static uint32_t f4_extract_native_adj_offset(const void *fn_ptr) {
         uint32_t imm = (ins[0] >> 10) & 0xFFFu;
         if (imm >= 8u && (imm & 7u) == 0 && imm <= 0x800u) return imm;
     }
-    /* Pattern 2: compiled `??_EClass@@W..@` scalar deleting destructor adjuster */
+    /* Pattern 2: compiled `??_EClass@@W..@` scalar deleting destructor adjuster at any -O level */
     if (ins[0] == 0xA9BE4FF4u && ins[1] == 0xA9017BFDu &&
         (ins[2] & 0xFFC003FFu) == 0xD1000013u &&
         ins[3] == 0x2A0103F4u && ins[4] == 0xAA1303E0u) {
         uint32_t imm = (ins[2] >> 10) & 0xFFFu;
         if (imm >= 8u && (imm & 7u) == 0 && imm <= 0x800u) return imm;
+    }
+    /* Pattern 3: generic prologue scan (first 6 instructions) for `sub x<d>, x0, #imm`
+     * followed immediately by `b` or `mov x0, x<d>` (handles -O1/-Os register choices). */
+    for (uint32_t i = 0; i < 6u; ++i) {
+        uint32_t op = ins[i];
+        if ((op & 0xFC000000u) == 0x94000000u || op == 0xD65F03C0u) break; /* bl / ret */
+        if ((op & 0xFFC003E0u) == 0xD1000000u) { /* sub x<rd>, x0, #imm12 */
+            uint32_t imm = (op >> 10) & 0xFFFu;
+            uint32_t rd = op & 0x1Fu;
+            if (imm >= 8u && (imm & 7u) == 0 && imm <= 0x800u && rd != 31u) {
+                if (rd == 0u && (ins[i + 1] & 0xFC000000u) == 0x14000000u) return imm;
+                for (uint32_t j = i + 1; j < i + 4u && j < 8u; ++j) {
+                    if (ins[j] == (0xAA0003E0u | (rd << 16))) return imm; /* mov x0, x<rd> */
+                }
+            }
+        }
     }
 #else
     (void)fn_ptr;
@@ -540,14 +557,22 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
              * is a compiled native ARM64 `this`-adjuster thunk revealing the exact `off`! */
             if (pdata_ptr) {
                 uintptr_t macho_text_lo = 0, macho_text_hi = 0;
-                const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
-                intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-                if (mh) {
-                    const struct section_64 *tsec = getsectbynamefromheader_64(mh, "__TEXT", "__text");
-                    if (tsec && tsec->size >= 20) {
-                        macho_text_lo = (uintptr_t)((intptr_t)tsec->addr + slide);
-                        macho_text_hi = macho_text_lo + (uintptr_t)tsec->size - 20u;
+                /* Always resolve OUR main executable header (`&_mh_execute_header`), NEVER
+                 * `_dyld_get_image_header(0)` which points to `gameoverlayrenderer.dylib`
+                 * when launched with Steam Overlay `DYLD_INSERT_LIBRARIES`! */
+                const struct mach_header_64 *mh = &_mh_execute_header;
+                intptr_t slide = 0;
+                uint32_t img_cnt = _dyld_image_count();
+                for (uint32_t i = 0; i < img_cnt; ++i) {
+                    if ((const struct mach_header_64 *)_dyld_get_image_header(i) == mh) {
+                        slide = _dyld_get_image_vmaddr_slide(i);
+                        break;
                     }
+                }
+                const struct section_64 *tsec = getsectbynamefromheader_64(mh, "__TEXT", "__text");
+                if (tsec && tsec->size >= 32) {
+                    macho_text_lo = (uintptr_t)((intptr_t)tsec->addr + slide);
+                    macho_text_hi = macho_text_lo + (uintptr_t)tsec->size - 32u;
                 }
                 for (uint32_t p = 0; macho_text_lo && p + 24 <= rdata_size; p += 8) {
                     uint64_t hdr = *(const uint64_t *)(g_f4_pe_base + rdata_rva + p);
@@ -560,7 +585,7 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
                         uint64_t *slot_ptr = (uint64_t *)(g_f4_pe_base + rdata_rva + p + 8 + s * 8);
                         uint64_t sv = *slot_ptr;
                         if (sv == 0) break;
-                        if (sv >= macho_text_lo && sv < macho_text_hi + 20u) {
+                        if (sv >= macho_text_lo && sv < macho_text_hi + 32u) {
                             continue; /* Already patched to a native ARM64 function */
                         }
                         if (sv < host_text_lo || sv >= host_text_hi) {

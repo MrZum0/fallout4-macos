@@ -167,7 +167,7 @@ def load_units(
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v17-full27k\0')
+    h.update(b'macfo4-arm64-v18-full27k\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -377,15 +377,32 @@ def _compile_source_to_obj(
                 # f4blk_141d60000_e_f4.cpp declares only 2 virtual slots on bhkWorld (~bhkWorld, Init),
                 # whereas bhkWorld's retargeted PE vtable (0x142e3d568) has NiObject's ~40 slots before Init.
                 # MSVC devirtualizes `Init(arhknpWInfo)` inside the ctor to 0x141d712c0; qualify it for Clang!
-                # Also align StepListenerArray to 24 bytes (matching 0x141d712c0 `char StepListenerA[24]` and
-                # bhkWorldM `sizeof(bhkWorld) == 0x180`) so `spWorldNP` sits at exact `+0x70` instead of `+0x60`.
                 mod_txt = mod_txt.replace(
-                    'struct StepListenerArray {\n    BSTArrayHeapAllocator allocator;\n    BSTArrayBase base;\n',
-                    'struct StepListenerArray {\n    BSTArrayHeapAllocator allocator;\n    BSTArrayBase base;\n    uint64_t _f4_pad_24;\n',
-                    1,
-                ).replace(
                     '    Init(arhknpWInfo);\n',
                     '    bhkWorld::Init(arhknpWInfo);\n',
+                    1,
+                )
+            if 'class bhkWorld {\npublic:\n  virtual ~bhkWorld();\n  unsigned refCount;\n  hkRefPtr<hkTaskQueue> spTaskQueue;' in mod_txt:
+                # f4blk_141d70000_1_o2.cpp (bhkWorld::Init 0x141d712c0) omitted the NiObject primary base
+                # class while declaring 16-byte-aligned `hkVector4f Origin`. Under MSVC ABI, an align(16)
+                # class without a polymorphic base aligns fields after vfptr to +0x10 instead of +0x08,
+                # shifting `spTaskQueue` (+0x10 -> +0x18) and `spWorldNP` (+0x60 -> +0x70), breaking
+                # both bhkWorld::bhkWorld (0x141d6e1c0) and TESObjectCELL::CreateWorld (0x1403c5280)!
+                mod_txt = mod_txt.replace(
+                    'class bhkWorld {\npublic:\n  virtual ~bhkWorld();\n  unsigned refCount;\n',
+                    'class _F4BhkwNiObjectBase {\npublic:\n  virtual ~_F4BhkwNiObjectBase();\n  unsigned refCount;\n};\n'
+                    'class bhkWorld : public _F4BhkwNiObjectBase {\npublic:\n  virtual ~bhkWorld();\n',
+                    1,
+                )
+            if 'typedef std::aligned_storage<4736, 8>::type ProcessQueue;' in mod_txt and '__declspec(align(128)) ProcessQueue PostProcessQueue;' in mod_txt:
+                # f4blk_141ca0000_4_o2.cpp (IOManager::OnProcessResources 0x141ca4660) declares
+                # `virtual ~IOManager()` on a class with no polymorphic base plus `align(128)` on
+                # PostProcessQueue. Under MSVC ABI that pads 120 bytes after vfptr, shifting
+                # `ResourceDBA` from +0x1380 to +0x1400 (reading `pLoadQueuedPriorityCallback`!).
+                # Use explicit 0x48-byte queue alignment pad so PostProcessQueue=+0x100, ResourceDBA=+0x1380!
+                mod_txt = mod_txt.replace(
+                    '    __declspec(align(128)) ProcessQueue PostProcessQueue;',
+                    '    char _f4_qpad[0x48];\n    ProcessQueue PostProcessQueue;',
                     1,
                 )
             if mod_txt != raw_txt:
@@ -419,6 +436,11 @@ def _compile_source_to_obj(
             need_range_base = 'expected class name' in stderr_txt and 'class RangeData : public Range' in stderr_txt
             need_stdarg = "unknown type name 'va_list'" in stderr_txt
             need_abs64 = "use of undeclared identifier '_abs64'" in stderr_txt
+            need_exc_spec = (
+                'target exception specification is not superset of source' in stderr_txt
+                or ('incompatible function pointer types assigning to' in stderr_txt and 'throw()' in stderr_txt)
+            )
+            need_spec_after_inst = 'explicit specialization of' in stderr_txt and 'after instantiation' in stderr_txt
             need_cstring = any(
                 f"use of undeclared identifier '{fn}'" in stderr_txt
                 for fn in ('memset', 'memcpy', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strstr', 'strchr', 'strrchr')
@@ -438,7 +460,7 @@ def _compile_source_to_obj(
             missing_tmpls = list(dict.fromkeys(
                 _re.findall(r"no template named '([A-Za-z_][A-Za-z0-9_]*)'", stderr_txt)
             ))
-            if need_anon or conflicting_externs or conflicting_dats or missing_tmpls or need_global_spec or need_deleted_dtor or need_enum_fixed or need_dep_template or tmpl_spec_lines or ptr_zero_lines or need_func_cast or need_dat_restrict or need_rcast_const or need_const_iter or need_range_base or need_stdarg or need_abs64 or need_cstring or need_ns_op_new or rvalue_types or temp_param_names or lvalue_fn_names:
+            if need_anon or conflicting_externs or conflicting_dats or missing_tmpls or need_global_spec or need_deleted_dtor or need_enum_fixed or need_dep_template or tmpl_spec_lines or ptr_zero_lines or need_func_cast or need_dat_restrict or need_rcast_const or need_const_iter or need_range_base or need_stdarg or need_abs64 or need_exc_spec or need_spec_after_inst or need_cstring or need_ns_op_new or rvalue_types or temp_param_names or lvalue_fn_names:
                 orig_src = compile_src.read_text(encoding='utf-8', errors='replace')
                 patched_src = orig_src
                 if conflicting_externs:
@@ -458,18 +480,24 @@ def _compile_source_to_obj(
                         esc_cfn = _re.escape(cfn)
                         if cfn == 'TlsGetValue':
                             patched_src = _re.sub(
-                                r'(?m)^[ \t]*(?:extern\s+"C"\s*)?(?:__declspec\(dllimport\)\s*)?(?:uint64_t|int64_t|uintptr_t)\s+(?:__stdcall\s+|_stdcall\s+)?TlsGetValue\s*\([^;=]*\)\s*;',
-                                'static inline uint64_t TlsGetValue(uint32_t _f4_tls_idx) { return (uint64_t)(uintptr_t)::TlsGetValue(_f4_tls_idx); }',
+                                r'(?m)(^|;)[ \t]*(?:extern\s+"C"\s*)?(?:__declspec\(dllimport\)\s*)?([A-Za-z_][\w: ]*\*?)\s+(?:__stdcall\s+|_stdcall\s+)?TlsGetValue\s*\(\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*(?:,\s*([^,);]+)\s*)?)?\)\s*;',
+                                lambda m: (
+                                    f'{m.group(1)} static inline {m.group(2).strip()} TlsGetValue('
+                                    + f'{m.group(3).strip()} _f4_a0'
+                                    + (f', {m.group(4).strip()}' if m.group(4) else '')
+                                    + (f', {m.group(5).strip()}' if m.group(5) else '')
+                                    + f') {{ return ({m.group(2).strip()})::TlsGetValue((unsigned long)_f4_a0); }}'
+                                ),
                                 patched_src,
                             )
                         patched_src = _re.sub(
-                            rf'(?m)^[ \t]*(?:extern(?:\s+"C")?\s+|__declspec\(dllimport\)\s+)[^\n;={{}}]*\b{esc_cfn}\s*\([^;=]*\)\s*;',
-                            '/* [MacFO4 compat: declared by wincompat] */',
+                            rf'(?m)(^|;)[ \t]*(?:extern(?:\s+"C")?\s+|__declspec\(dllimport\)\s+)[^\n;={{}}]*\b{esc_cfn}\s*\([^;=]*\)\s*;',
+                            r'\1 /* [MacFO4 compat: declared by wincompat] */',
                             patched_src,
                         )
                         patched_src = _re.sub(
-                            rf'(?m)^[ \t]*(?:void|int|unsigned|long|short|char|bool|uint\d+_t|int\d+_t|size_t|BOOL|DWORD|LONG|HANDLE|HMODULE|HWND|LPVOID|HRESULT|LSTATUS)\s*\*?\s*(?:__stdcall\s+|_stdcall\s+|__cdecl\s+|WINAPI\s+)?\b{esc_cfn}\s*\([^;=]*\)\s*;',
-                            '/* [MacFO4 compat: declared by wincompat] */',
+                            rf'(?m)(^|;)[ \t]*(?:void|int|unsigned|long|short|char|bool|uint\d+_t|int\d+_t|size_t|BOOL|DWORD|LONG|HANDLE|HMODULE|HWND|LPVOID|HRESULT|LSTATUS)\s*\*?\s*(?:__stdcall\s+|_stdcall\s+|__cdecl\s+|WINAPI\s+)?\b{esc_cfn}\s*\([^;=]*\)\s*;',
+                            r'\1 /* [MacFO4 compat: declared by wincompat] */',
                             patched_src,
                         )
                 if need_anon:
@@ -491,10 +519,54 @@ def _compile_source_to_obj(
                                 break
                     patched_src = '\n'.join(src_lines) + '\n'
                 if need_global_spec and 'namespace f4m_' in patched_src:
-                    # Unwrap single-block f4m_<hex> namespace so MSVC nested explicit template
-                    # specializations occur at global scope (match real namespace headers, not `} // namespace f4m_` comments).
-                    ns_matches = list(_re.finditer(r'(?m)^[ \t]*namespace\s+f4m_[0-9a-fA-F]+\s*\{', patched_src))
-                    if len(ns_matches) == 1:
+                    # Prefer surgically hoisting ONLY the reported global-scope template specializations
+                    # (`error: class template specialization of 'Foo' must occur at global scope`) out
+                    # of `namespace f4m_<hex>` via close/reopen so ALL function/symbol mangled names keep
+                    # their exact `@f4m_<hex>@` namespace qualification!
+                    hoisted = False
+                    ns_matches = list(_re.finditer(r'(?m)^[ \t]*namespace\s+(f4m_[0-9a-fA-F]+)\s*\{', patched_src))
+                    global_specs = list(dict.fromkeys(
+                        _re.findall(r"template specialization of '([A-Za-z_]\w*)' must occur at global scope", stderr_txt)
+                    ))
+                    if len(ns_matches) == 1 and global_specs:
+                        ns_name = ns_matches[0].group(1)
+                        new_p = patched_src
+                        for gspec in global_specs:
+                            hdr_re = _re.compile(
+                                rf'(?m)^[ \t]*template\s*<\s*>\s*(?:class|struct)\s+{_re.escape(gspec)}\s*<([^>\n]+)>\s*\{{'
+                            )
+                            pos = 0
+                            while True:
+                                hm = hdr_re.search(new_p, pos)
+                                if not hm:
+                                    break
+                                depth = 1
+                                i = hm.end()
+                                while i < len(new_p) and depth > 0:
+                                    if new_p[i] == '{':
+                                        depth += 1
+                                    elif new_p[i] == '}':
+                                        depth -= 1
+                                    i += 1
+                                while i < len(new_p) and new_p[i] in ' \t\r\n':
+                                    i += 1
+                                if i < len(new_p) and new_p[i] == ';':
+                                    i += 1
+                                if depth == 0:
+                                    spec_arg = hm.group(1).strip()
+                                    using_decl = ''
+                                    if _re.match(r'^[A-Za-z_]\w*$', spec_arg) and _re.search(rf'\b(?:struct|class|enum|typedef)\s+[^{{;]*\b{_re.escape(spec_arg)}\b', new_p[:hm.start()]):
+                                        using_decl = f'using {ns_name}::{spec_arg};\n'
+                                    spec_body = new_p[hm.start():i]
+                                    repl = f'}} // pause {ns_name}\n{using_decl}{spec_body}\nnamespace {ns_name} {{'
+                                    new_p = new_p[:hm.start()] + repl + new_p[i:]
+                                    pos = hm.start() + len(repl)
+                                else:
+                                    pos = hm.end()
+                        if new_p != patched_src:
+                            patched_src = new_p
+                            hoisted = True
+                    if not hoisted and len(ns_matches) == 1:
                         m_ns = ns_matches[0]
                         m_close = _re.search(r'(?m)^\}[ \t]*//[ \t]*namespace\s+f4m_[0-9a-fA-F]+', patched_src[m_ns.end():])
                         close_idx = (m_ns.end() + m_close.start()) if m_close else patched_src.rfind('}')
@@ -580,6 +652,28 @@ def _compile_source_to_obj(
                     patched_src = '#include <stdarg.h>\n' + patched_src
                 if need_abs64:
                     patched_src = 'static inline long long _abs64(long long _v) { return _v < 0 ? -_v : _v; }\n' + patched_src
+                if need_exc_spec:
+                    patched_src = _re.sub(r'\)\s*throw\s*\(\s*\)\s*;', ');', patched_src)
+                if need_spec_after_inst:
+                    # MSVC 2012 allowed defining an explicit member specialization after a class body
+                    # that implicitly instantiated it; forward-declare the specialization before the class.
+                    for fn_sp in dict.fromkeys(_re.findall(r"explicit specialization of '([A-Za-z_]\w*)' after instantiation", stderr_txt)):
+                        m_sp = _re.search(
+                            rf'(?m)^[ \t]*(template\s*<\s*>\s*(?:inline\s+)?[^\n{{;]+::{_re.escape(fn_sp)}\s*\([^\n{{;]*\)\s*(?:const)?)\s*\n?\s*\{{',
+                            patched_src,
+                        )
+                        if m_sp:
+                            fwd_decl = m_sp.group(1).strip() + ';\n'
+                            # Insert before the class/struct preceding the specialization
+                            inst_m = _re.search(r':(\d+):\d+: note: implicit instantiation first required here', stderr_txt)
+                            if inst_m:
+                                inst_ln = int(inst_m.group(1))
+                                plines = patched_src.splitlines(True)
+                                ins_idx = max(0, inst_ln - 1)
+                                while ins_idx > 0 and not _re.match(r'^(?:class|struct)\s+[A-Za-z_]', plines[ins_idx]):
+                                    ins_idx -= 1
+                                plines.insert(ins_idx, fwd_decl)
+                                patched_src = ''.join(plines)
                 if need_cstring:
                     patched_src = '#include <string.h>\n' + patched_src
                 if need_ns_op_new:
@@ -591,7 +685,7 @@ def _compile_source_to_obj(
                 if conflicting_dats:
                     for dsym in conflicting_dats:
                         patched_src = _re.sub(
-                            rf'(?m)^[ \t]*extern\s+"C"\s+[^\n;={{}}]*\b{_re.escape(dsym)}\b[^\n;]*;',
+                            rf'(?m)^[ \t]*extern\s+(?:"C"\s+)?[^\n;={{}}]*\b{_re.escape(dsym)}\b[^\n;]*;',
                             f'using ::{dsym};',
                             patched_src,
                         )
