@@ -77,6 +77,7 @@ uint32_t f4_eh_last_exception_code(void);
 void *f4_eh_last_exception_object(void);
 uint64_t f4_eh_last_fault_va(void);
 uint64_t f4_eh_last_fault_pc(void);
+const char *f4_eh_last_fault_symbol(void);
 
 /* IAT shim lookup */
 const F4IatShimEntry *f4_get_iat_shims(size_t *out_count);

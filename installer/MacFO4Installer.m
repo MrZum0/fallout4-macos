@@ -741,6 +741,7 @@ didFinishDownloadingToURL:(NSURL *)location {
 @property (nonatomic, strong) NSButton *optSteamCloud;
 @property (nonatomic, strong) NSButton *optDMG;
 @property (nonatomic, strong) NSButton *optFullDecomp;
+@property (nonatomic, strong) NSButton *optDecompAll27k;
 @property (nonatomic, strong) NSButton *optKeepCache;
 @property (nonatomic, assign) BOOL userToggledSteam;
 
@@ -1138,15 +1139,19 @@ didFinishDownloadingToURL:(NSURL *)location {
                               action:@selector(onOptionChanged:)];
     self.optFullDecomp = [self makeCheckbox:@"Compile f4_decomp ARM64 game code (cached)"
                                     checked:YES
-                                    tooltip:@"Compiles momusdigital/f4_decomp WinMain boot closure (~9,200+ native ARM64 functions in ~35s, cached in ~/Library/Caches/MacFO4/decomp_cache). Uncheck for runtime-only shell."
+                                    tooltip:@"Compiles momusdigital/f4_decomp WinMain boot closure (~13,300+ native ARM64 functions in ~35s, cached in ~/Library/Caches/MacFO4/decomp_cache). Uncheck for runtime-only shell."
                                      action:@selector(onOptionChanged:)];
+    self.optDecompAll27k = [self makeCheckbox:@"Full 27,045-unit ARM64 build (--decomp-full)"
+                                      checked:NO
+                                      tooltip:@"Compiles all 27,045 momusdigital/f4_decomp units (~259k native ARM64 functions, 157k+ vtables; ~15-20m first run, cached thereafter) for full WinMain -> Havok -> Metal 3 SwapChain bring-up."
+                                       action:@selector(onOptionChanged:)];
     self.optKeepCache = [self makeCheckbox:@"Keep build cache"
                                    checked:YES
                                    tooltip:@"Keeps ~/Library/Caches/MacFO4 between runs for fast incremental rebuilds."
                                     action:@selector(onOptionChanged:)];
 
     for (NSButton *cb in @[self.optMetal3, self.optMetalFX, self.optNextGenBA2, self.optSteamIntegration,
-                           self.optSteamCloud, self.optDMG, self.optFullDecomp, self.optKeepCache]) {
+                           self.optSteamCloud, self.optDMG, self.optFullDecomp, self.optDecompAll27k, self.optKeepCache]) {
         [self.optionsBox.contentView addSubview:cb];
     }
     [self.rootView addSubview:self.optionsBox];
@@ -1403,7 +1408,7 @@ didFinishDownloadingToURL:(NSURL *)location {
     y += [self sourceBoxHeightForTab:tab] + 10.0;
     if (!isConv) {
         y += 26.0 + 10.0;                     // Destination row
-        y += 132.0 + 12.0;                    // Options box
+        y += 156.0 + 12.0;                    // Options box
     }
     y += 58.0 + 10.0;                         // Progress + live download stats
     if (self.ptyVisible) y += 82.0 + 10.0;    // PTY box
@@ -1550,18 +1555,24 @@ didFinishDownloadingToURL:(NSURL *)location {
         self.destPathField.frame = NSMakeRect(padX + 84, y + 1, w - 84 - 98, 22);
         y += 26.0 + 10.0;
 
-        self.optionsBox.frame = NSMakeRect(padX, y, w, 132.0);
+        self.optionsBox.frame = NSMakeRect(padX, y, w, 156.0);
         [self.optionsBox layoutSubtreeIfNeeded];
         CGFloat ocw = self.optionsBox.contentView.bounds.size.width;
         CGFloat colW = floor((ocw - 36.0) / 2.0);
-        NSArray<NSButton *> *leftOpts = @[self.optMetal3, self.optMetalFX, self.optNextGenBA2, self.optSteamIntegration];
-        NSArray<NSButton *> *rightOpts = @[self.optSteamCloud, self.optDMG, self.optFullDecomp, self.optKeepCache];
-        for (NSUInteger i = 0; i < 4; i++) {
+        NSArray<NSButton *> *leftOpts = @[self.optMetal3, self.optMetalFX, self.optNextGenBA2, self.optSteamIntegration, self.optFullDecomp];
+        NSArray<NSButton *> *rightOpts = @[self.optSteamCloud, self.optDMG, self.optKeepCache, self.optDecompAll27k];
+        for (NSUInteger i = 0; i < leftOpts.count; i++) {
             CGFloat ry = 8.0 + (CGFloat)i * 24.0;
             leftOpts[i].frame = NSMakeRect(12, ry, colW, 20);
+        }
+        for (NSUInteger i = 0; i < rightOpts.count; i++) {
+            CGFloat ry = 8.0 + (CGFloat)i * 24.0;
             rightOpts[i].frame = NSMakeRect(24 + colW, ry, colW, 20);
         }
-        y += 132.0 + 12.0;
+        // Align Full 27k checkbox right across from Compile f4_decomp on row 5
+        self.optDecompAll27k.frame = NSMakeRect(24 + colW, 8.0 + 4.0 * 24.0, colW, 20);
+        self.optKeepCache.frame = NSMakeRect(24 + colW, 8.0 + 2.0 * 24.0, colW, 20);
+        y += 156.0 + 12.0;
     }
 
     // 6. Progress + Activity Spinner + Live Download Stats
@@ -1729,9 +1740,12 @@ didFinishDownloadingToURL:(NSURL *)location {
         if (!self.userToggledSteam) self.optSteamIntegration.state = NSControlStateValueOn;
         self.optSteamCloud.enabled = !self.isRunning;
     }
+    BOOL decompOn = (self.optFullDecomp.state == NSControlStateValueOn);
+    self.optDecompAll27k.enabled = (!self.isRunning && decompOn);
+    if (!decompOn) self.optDecompAll27k.state = NSControlStateValueOff;
 }
 
-- (void)onOptionChanged:(id)sender { (void)sender; }
+- (void)onOptionChanged:(id)sender { (void)sender; [self updateOptionStates]; }
 
 - (void)onSteamIntegrationToggled:(id)sender {
     (void)sender;
@@ -2114,6 +2128,7 @@ didFinishDownloadingToURL:(NSURL *)location {
 
     if (self.optNextGenBA2.state == NSControlStateValueOff) [args addObject:@"--no-nextgen-transcode"];
     if (self.optFullDecomp.state == NSControlStateValueOff) [args addObject:@"--skip-decomp"];
+    else if (self.optDecompAll27k.state == NSControlStateValueOn) [args addObject:@"--decomp-full"];
     if (self.optDMG.state == NSControlStateValueOn) [args addObject:@"--dmg"];
     if (self.optKeepCache.state == NSControlStateValueOn) [args addObject:@"--keep-cache"];
     if (self.optMetalFX.state == NSControlStateValueOff) env[@"MACFO4_DISABLE_METALFX"] = @"1";
@@ -2289,6 +2304,7 @@ didFinishDownloadingToURL:(NSURL *)location {
     self.optNextGenBA2.enabled = !running;
     self.optDMG.enabled = !running;
     self.optFullDecomp.enabled = !running;
+    self.optDecompAll27k.enabled = !running;
     self.optKeepCache.enabled = !running;
     if (!running) [self updateOptionStates];
     else { self.optSteamIntegration.enabled = NO; self.optSteamCloud.enabled = NO; }

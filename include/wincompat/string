@@ -54,8 +54,68 @@ public:
     basic_string& operator=(const basic_string& o) { if (this != &o) assign(o.c_str(), o._Mysize); return *this; }
     basic_string& operator=(const CharT* s) { assign(s ? s : (const CharT*)"", s ? Traits::length(s) : 0); return *this; }
     CharT *_raw() { return _Myres >= _BUF_SIZE ? _Bx._Ptr : _Bx._Buf; }
+    CharT *_Myptr() { return _raw(); }
+    const CharT *_Myptr() const { return c_str(); }
     const CharT *c_str() const { return _Myres >= _BUF_SIZE ? _Bx._Ptr : _Bx._Buf; }
     const CharT *data() const { return c_str(); }
+    void _Copy(size_t _Newsize, size_t _Oldlen) {
+        size_t n = _Newsize < _BUF_SIZE ? _BUF_SIZE : _Newsize;
+        CharT *p = static_cast<CharT*>(::operator new((n + 1) * sizeof(CharT)));
+        if (_Oldlen > 0) memcpy(p, c_str(), _Oldlen * sizeof(CharT));
+        if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr);
+        _Bx._Ptr = p; _Myres = n; _Mysize = _Oldlen; p[_Oldlen] = 0;
+    }
+    void _Eos(size_t _Newsize) { _Mysize = _Newsize; _raw()[_Newsize] = 0; }
+    void _Tidy(bool _Built = false, size_t _Newsize = 0) {
+        if (_Built && _Myres >= _BUF_SIZE && _Bx._Ptr) {
+            CharT *p = _Bx._Ptr;
+            if (_Newsize > 0) memcpy(_Bx._Buf, p, _Newsize * sizeof(CharT));
+            ::operator delete(p);
+        }
+        _Myres = _BUF_SIZE - 1;
+        _Eos(_Newsize);
+    }
+    void _Assign_rv(basic_string&& o) {
+        if (this == &o) return;
+        _Tidy(true);
+        if (o._Myres >= _BUF_SIZE) {
+            _Bx._Ptr = o._Bx._Ptr; _Mysize = o._Mysize; _Myres = o._Myres;
+            o._Myres = _BUF_SIZE - 1; o._Mysize = 0; o._Bx._Buf[0] = 0;
+        } else {
+            assign(o.c_str(), o._Mysize);
+            o.clear();
+        }
+    }
+    size_t find(const CharT *s, size_t off, size_t cnt) const {
+        if (!s || cnt == 0) return off <= _Mysize ? off : npos;
+        if (off > _Mysize || cnt > _Mysize - off) return npos;
+        const CharT *me = c_str();
+        for (size_t i = off; i <= _Mysize - cnt; ++i) {
+            if (Traits::compare(me + i, s, cnt) == 0) return i;
+        }
+        return npos;
+    }
+    size_t find(const CharT *s, size_t off = 0) const { return find(s, off, s ? Traits::length(s) : 0); }
+    size_t find(CharT c, size_t off = 0) const { return find(&c, off, 1); }
+    size_t find(const basic_string& o, size_t off = 0) const { return find(o.c_str(), off, o._Mysize); }
+    basic_string& erase(size_t off = 0, size_t cnt = npos) {
+        if (off >= _Mysize) return *this;
+        if (cnt == npos || off + cnt >= _Mysize) { _Eos(off); return *this; }
+        CharT *p = _raw();
+        size_t rem = _Mysize - off - cnt;
+        memmove(p + off, p + off + cnt, (rem + 1) * sizeof(CharT));
+        _Mysize -= cnt;
+        return *this;
+    }
+    int compare(size_t off, size_t n0, const CharT *s, size_t cnt) const {
+        size_t avail = off < _Mysize ? (_Mysize - off) : 0;
+        size_t len0 = n0 < avail ? n0 : avail;
+        size_t mn = len0 < cnt ? len0 : cnt;
+        int r = mn ? Traits::compare(c_str() + off, s, mn) : 0;
+        return r != 0 ? r : (len0 < cnt ? -1 : (len0 > cnt ? 1 : 0));
+    }
+    int compare(size_t off, size_t n0, const CharT *s) const { return compare(off, n0, s, s ? Traits::length(s) : 0); }
+    int compare(const CharT *s) const { return compare(0, _Mysize, s, s ? Traits::length(s) : 0); }
     iterator begin() { return _raw(); }
     iterator end() { return _raw() + _Mysize; }
     const_iterator begin() const { return c_str(); }
@@ -75,13 +135,18 @@ public:
         _Bx._Ptr = p; _Myres = n;
     }
     basic_string& assign(const CharT *s, size_t n) {
-        if (n >= _BUF_SIZE) {
-            CharT *p = static_cast<CharT*>(::operator new((n + 1) * sizeof(CharT)));
-            memcpy(p, s, n * sizeof(CharT)); p[n] = 0;
+        if (n > _Myres) {
+            size_t cap = n < _BUF_SIZE ? _BUF_SIZE : n;
+            CharT *p = static_cast<CharT*>(::operator new((cap + 1) * sizeof(CharT)));
+            if (s && n) memcpy(p, s, n * sizeof(CharT));
+            p[n] = 0;
             if (_Myres >= _BUF_SIZE && _Bx._Ptr) ::operator delete(_Bx._Ptr);
-            _Bx._Ptr = p; _Myres = n;
+            _Bx._Ptr = p;
+            _Myres = cap;
         } else {
-            memcpy(_Bx._Buf, s, n * sizeof(CharT)); _Bx._Buf[n] = 0;
+            CharT *dst = _raw();
+            if (s && n) memmove(dst, s, n * sizeof(CharT));
+            dst[n] = 0;
         }
         _Mysize = n;
         return *this;

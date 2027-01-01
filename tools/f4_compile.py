@@ -167,7 +167,7 @@ def load_units(
 
 def unit_cache_key(src_path: Path, unit: dict, opt_level: str) -> str:
     h = hashlib.sha256()
-    h.update(b'macfo4-arm64-v11-pe-shims\0')
+    h.update(b'macfo4-arm64-v13-full27k\0')
     h.update(opt_level.encode())
     h.update(src_path.read_bytes())
     h.update(json.dumps(unit.get('functions', []), sort_keys=True).encode())
@@ -216,18 +216,32 @@ def _compile_source_to_obj(
         mac_ll = td_path / 'mac.ll'
         import re as _re
         compile_src = src_file
-        if not is_c and any('?A0x' in fn.get('symbol', '') for fn in unit.get('functions', [])):
-            # Give anonymous namespaces external linkage so Clang -O2 never dead-code-eliminates
-            # exported `?A0x` f4_decomp functions (e.g. DDQueueCollection, FindLastSlash, GetBucketTable)!
+        if not is_c:
             raw_txt = src_file.read_text(encoding='utf-8', errors='replace')
-            anon_txt = _re.sub(
-                r'(?m)^(\s*)namespace(\s*\{)',
-                r'\1namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\2',
-                raw_txt,
-            )
-            if anon_txt != raw_txt:
+            mod_txt = raw_txt
+            if any('?A0x' in fn.get('symbol', '') for fn in unit.get('functions', [])):
+                # Give anonymous namespaces external linkage so Clang -O2 never dead-code-eliminates
+                # exported `?A0x` f4_decomp functions (e.g. DDQueueCollection, FindLastSlash, GetBucketTable)!
+                mod_txt = _re.sub(
+                    r'(?m)^(\s*)namespace(\s*\{)',
+                    r'\1namespace __f4_anon_compat_ {} using namespace __f4_anon_compat_; namespace __f4_anon_compat_\2',
+                    mod_txt,
+                )
+            if 'class BSShadowLight' in mod_txt and 'virtual void SetShadowMapCount(' in mod_txt and 'slot 11' not in mod_txt and 'vpad' not in mod_txt:
+                # In Fallout4.exe 1.10.163, BSShadowLight::SetShadowMapCount is PE vtable slot 11 (+0x58).
+                # Some f4_decomp staging units omit slots 4..10 (relying on MSVC ctor devirtualization);
+                # pad those 7 slots so Clang virtual dispatch hits real slot 11 (0x1428c9460)!
+                if 'BSShadowLight::SetShadowMapCount(' not in mod_txt:
+                    mod_txt = mod_txt.replace(
+                        'virtual void SetShadowMapCount(',
+                        'virtual void _f4_vpad4(); virtual void _f4_vpad5(); virtual void _f4_vpad6(); '
+                        'virtual void _f4_vpad7(); virtual void _f4_vpad8(); virtual void _f4_vpad9(); '
+                        'virtual void _f4_vpad10(); virtual void SetShadowMapCount(',
+                        1,
+                    )
+            if mod_txt != raw_txt:
                 compile_src = td_path / ('anon_' + src_file.name)
-                compile_src.write_text(anon_txt, encoding='utf-8')
+                compile_src.write_text(mod_txt, encoding='utf-8')
         run_cmd = cmd[:-1] + [str(compile_src), '-o', str(win_ll)]
         res = subprocess.run(run_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if res.returncode != 0 and not is_c:
@@ -263,18 +277,34 @@ def _compile_source_to_obj(
                 orig_src = compile_src.read_text(encoding='utf-8', errors='replace')
                 patched_src = orig_src
                 if conflicting_externs:
-                    # Unify local `f4m_*::struct _RTL_CRITICAL_SECTION` copies with global `<windows.h>` type,
-                    # and comment out duplicate `extern "C"` Win32 redeclarations whose parameter types differ.
+                    # Unify local `f4m_*::struct _RTL_CRITICAL_SECTION` / `_SYSTEM_INFO` copies with global
+                    # `<windows.h>` types, and strip duplicate (possibly multi-line) `extern "C"` Win32 decls.
                     patched_src = _re.sub(
                         r'typedef\s+struct\s+_RTL_CRITICAL_SECTION\s*\{[^}]*\}\s*CRITICAL_SECTION\s*;',
                         'using ::_RTL_CRITICAL_SECTION; using ::CRITICAL_SECTION;',
                         patched_src,
                     )
+                    patched_src = _re.sub(
+                        r'struct\s+_SYSTEM_INFO\s*\{[^}]*\}\s*;',
+                        'using ::_SYSTEM_INFO;',
+                        patched_src,
+                    )
                     for cfn in conflicting_externs:
                         esc_cfn = _re.escape(cfn)
+                        if cfn == 'TlsGetValue':
+                            patched_src = _re.sub(
+                                r'(?m)^[ \t]*(?:extern\s+"C"\s*)?(?:__declspec\(dllimport\)\s*)?(?:uint64_t|int64_t|uintptr_t)\s+(?:__stdcall\s+|_stdcall\s+)?TlsGetValue\s*\([^;=]*\)\s*;',
+                                'static inline uint64_t TlsGetValue(uint32_t _f4_tls_idx) { return (uint64_t)(uintptr_t)::TlsGetValue(_f4_tls_idx); }',
+                                patched_src,
+                            )
                         patched_src = _re.sub(
-                            rf'(?m)^([ \t]*extern\s+"C"[^\n;]*\b{esc_cfn}\s*\([^;]*\)\s*;)',
-                            r'// [MacFO4 compat: declared by wincompat] \1',
+                            rf'(?m)^[ \t]*(?:extern(?:\s+"C")?\s+|__declspec\(dllimport\)\s+)[^\n;={{}}]*\b{esc_cfn}\s*\([^;=]*\)\s*;',
+                            '/* [MacFO4 compat: declared by wincompat] */',
+                            patched_src,
+                        )
+                        patched_src = _re.sub(
+                            rf'(?m)^[ \t]*(?:void|int|unsigned|long|short|char|bool|uint\d+_t|int\d+_t|size_t|BOOL|DWORD|LONG|HANDLE|HMODULE|HWND|LPVOID|HRESULT|LSTATUS)\s*\*?\s*(?:__stdcall\s+|_stdcall\s+|__cdecl\s+|WINAPI\s+)?\b{esc_cfn}\s*\([^;=]*\)\s*;',
+                            '/* [MacFO4 compat: declared by wincompat] */',
                             patched_src,
                         )
                 if need_anon:
@@ -327,9 +357,9 @@ def _compile_source_to_obj(
                         patched_src,
                     )
                 if need_tmpl_spec:
-                    # MSVC 2012 allowed explicit member specializations without leading `template<>`.
+                    # MSVC 2012 allowed explicit member/ctor specializations without leading `template<>`.
                     patched_src = _re.sub(
-                        r'(?m)^([ \t]*)(?!template\b)([\w:<>\*& ]+\s+[A-Za-z_]\w*<[^>\n]+>::~?[A-Za-z_]\w*\s*\()',
+                        r'(?m)^([ \t]*)(?!template\b)((?:[\w:<>\*& ,]+\s+)?(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*<[^;\n{}]+>::~?[A-Za-z_]\w*\s*\()',
                         r'\1template<> \2',
                         patched_src,
                     )
@@ -540,6 +570,15 @@ def main():
             if gui_mode and pct != last_pct:
                 last_pct = pct
                 print(f'@@PROGRESS {pct}', flush=True)
+            elif not gui_mode and total >= 500 and (done % 1000 == 0 or done == total):
+                dt = max(0.01, time.monotonic() - t0)
+                rate_u = done / dt
+                eta = (total - done) / max(0.1, rate_u)
+                print(
+                    f'  [{done}/{total}] {built+cached} ok ({failed} fail), '
+                    f'{len(exports)} ARM64 fns | {rate_u:.1f} units/s | ETA {eta:.0f}s',
+                    flush=True,
+                )
 
     elapsed = time.monotonic() - t0
     ok = built + cached

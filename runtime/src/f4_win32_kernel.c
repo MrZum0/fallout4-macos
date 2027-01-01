@@ -213,7 +213,7 @@ static pthread_mutex_t g_tls_mu = PTHREAD_MUTEX_INITIALIZER;
 
 uint32_t f4_shim_TlsAlloc(void) {
     pthread_mutex_lock(&g_tls_mu);
-    for (uint32_t i = 0; i < F4_MAX_TLS; ++i) {
+    for (uint32_t i = 1; i < F4_MAX_TLS; ++i) {
         if (!g_tls_used[i]) {
             if (pthread_key_create(&g_tls_keys[i], NULL) == 0) {
                 g_tls_used[i] = 1;
@@ -359,25 +359,42 @@ uint32_t f4_shim_WaitForMultipleObjects(uint32_t cnt, void *const *handles, int 
 typedef struct F4ThreadCtx {
     uint32_t (*entry)(void *);
     void *arg;
+    uint32_t ret;
 } F4ThreadCtx;
+
+static void thread_eh_trampoline(void *raw) {
+    F4ThreadCtx *c = (F4ThreadCtx *)raw;
+    if (c && c->entry) c->ret = c->entry(c->arg);
+}
 
 static void *thread_trampoline(void *p) {
     F4ThreadCtx *ctx = (F4ThreadCtx *)p;
-    uint32_t (*fn)(void *) = ctx->entry;
-    void *arg = ctx->arg;
+    F4ThreadCtx local = *ctx;
     f4_rust_free(ctx);
-    uint32_t r = fn ? fn(arg) : 0;
-    return (void *)(uintptr_t)r;
+    uint32_t exc = 0;
+    int caught = f4_eh_try_invoke(thread_eh_trampoline, &local, &exc);
+    if (caught) {
+        fprintf(stderr, "[MacFO4] worker thread caught exception 0x%08x (fault_va=0x%llx) — isolated cleanly\n",
+                exc, (unsigned long long)f4_eh_last_fault_va());
+    }
+    return (void *)(uintptr_t)local.ret;
 }
 
 void *f4_shim_CreateThread(void *sa, size_t stack, uint32_t (*fn)(void *), void *arg, uint32_t flags, uint32_t *tid_out) {
-    (void)sa; (void)stack; (void)flags;
+    (void)sa; (void)flags;
     F4WaitHandle *h = alloc_wait_handle(F4_HANDLE_THREAD);
     F4ThreadCtx *ctx = (F4ThreadCtx *)f4_rust_alloc(sizeof(F4ThreadCtx));
     if (!h || !ctx) return NULL;
     ctx->entry = fn;
     ctx->arg = arg;
-    if (pthread_create(&h->thread, NULL, thread_trampoline, ctx) != 0) {
+    ctx->ret = 0;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    size_t want_stack = stack > (8u * 1024u * 1024u) ? stack : (8u * 1024u * 1024u);
+    pthread_attr_setstacksize(&attr, want_stack);
+    int rc = pthread_create(&h->thread, &attr, thread_trampoline, ctx);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
         f4_rust_free(ctx);
         f4_rust_free(h);
         return NULL;
@@ -389,19 +406,56 @@ void *f4_shim_CreateThread(void *sa, size_t stack, uint32_t (*fn)(void *), void 
 int f4_shim_SetThreadPriority(void *h, int prio) { (void)h; (void)prio; return 1; }
 int f4_shim_TerminateThread(void *h, uint32_t code) { (void)h; (void)code; return 1; }
 
-/* ---- VirtualAlloc / VirtualFree / LocalAlloc (Rust slab-accelerated!) ---- */
+/* ---- VirtualAlloc / VirtualFree / VirtualProtect (Win32 Reserve/Commit semantics on 16KB ARM64 pages) ---- */
+static size_t f4_page_size(void) {
+    static size_t ps = 0;
+    if (!ps) {
+        long v = sysconf(_SC_PAGESIZE);
+        ps = (v > 0) ? (size_t)v : 16384u;
+    }
+    return ps;
+}
+
 void *f4_shim_VirtualAlloc(void *addr, size_t size, uint32_t alloc_type, uint32_t prot) {
-    (void)alloc_type; (void)prot;
-    if (size == 0) size = 4096;
-    size_t aligned = (size + 4095u) & ~4095u;
-    void *p = mmap(addr, aligned, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    size_t ps = f4_page_size();
+    if (size == 0) size = ps;
+    int mprot = PROT_READ | PROT_WRITE;
+    if (prot == 0x01u /* PAGE_NOACCESS */ && (alloc_type & 0x1000u) == 0) {
+        /* Reserve as RW so lazy anonymous pages are ready on Apple Silicon without extra traps */
+        mprot = PROT_READ | PROT_WRITE;
+    } else if (prot == 0x02u /* PAGE_READONLY */) {
+        mprot = PROT_READ;
+    }
+    /* MEM_COMMIT (0x1000) without MEM_RESERVE (0x2000) inside an existing reservation:
+     * DO NOT allocate a separate mmap — simply ensure the existing pages are RW and return addr! */
+    if (addr != NULL && (alloc_type & 0x3000u) == 0x1000u) {
+        uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
+        size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
+        mprotect((void *)base, len, mprot);
+        return addr;
+    }
+    size_t aligned = (size + ps - 1u) & ~(ps - 1u);
+    void *p = mmap(addr, aligned, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
 
 int f4_shim_VirtualFree(void *addr, size_t size, uint32_t free_type) {
-    (void)free_type;
     if (!addr) return 1;
-    if (size > 0) munmap(addr, (size + 4095u) & ~4095u);
+    size_t ps = f4_page_size();
+    /* MEM_DECOMMIT (0x4000): advise kernel pages can be reclaimed while keeping VA reservation intact! */
+    if (free_type == 0x4000u) {
+        if (size > 0) {
+            uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
+            size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
+            madvise((void *)base, len, MADV_DONTNEED);
+        }
+        return 1;
+    }
+    if (size > 0) {
+        uintptr_t base = (uintptr_t)addr & ~(uintptr_t)(ps - 1u);
+        size_t len = (((uintptr_t)addr + size - base) + ps - 1u) & ~(ps - 1u);
+        munmap((void *)base, len);
+    }
     return 1;
 }
 

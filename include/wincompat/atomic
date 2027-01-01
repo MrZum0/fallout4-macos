@@ -14,4 +14,6 @@ template <class T> struct atomic {
     bool compare_exchange_strong(T& exp, T des, memory_order = memory_order_seq_cst) noexcept { return __atomic_compare_exchange_n(&_val, &exp, des, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }
     operator T() const noexcept { return load(); }
 };
+inline void atomic_signal_fence(memory_order) noexcept { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
+inline void atomic_thread_fence(memory_order) noexcept { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 }

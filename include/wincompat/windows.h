@@ -94,6 +94,12 @@ typedef unsigned short WCHAR;
 typedef WCHAR *LPWSTR, *PWSTR;
 typedef const WCHAR *LPCWSTR, *PCWSTR;
 
+struct HWND__ { int unused; };
+struct HINSTANCE__ { int unused; };
+struct HDC__ { int unused; };
+struct HKEY__ { int unused; };
+struct HMODULE__ { int unused; };
+struct HMONITOR__ { int unused; };
 typedef void *HANDLE, *HMODULE, *HINSTANCE, *HWND, *HDC, *HGLRC, *HKEY, *HICON, *HCURSOR, *HBRUSH, *HMENU, *HRSRC, *HGLOBAL, *HLOCAL, *HMONITOR;
 
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
@@ -168,6 +174,40 @@ typedef const CLSID &REFCLSID;
 typedef const GUID *REFGUID;
 typedef const IID *REFIID;
 typedef const CLSID *REFCLSID;
+#endif
+
+#ifndef HKEY_LOCAL_MACHINE
+typedef HANDLE HKEY;
+typedef HKEY *PHKEY;
+typedef DWORD REGSAM;
+#define HKEY_CLASSES_ROOT   ((HKEY)(uintptr_t)0x80000000ULL)
+#define HKEY_CURRENT_USER   ((HKEY)(uintptr_t)0x80000001ULL)
+#define HKEY_LOCAL_MACHINE  ((HKEY)(uintptr_t)0x80000002ULL)
+#define HKEY_USERS          ((HKEY)(uintptr_t)0x80000003ULL)
+#define KEY_QUERY_VALUE     0x0001u
+#define KEY_SET_VALUE       0x0002u
+#define KEY_CREATE_SUB_KEY  0x0004u
+#define KEY_ENUMERATE_SUB_KEYS 0x0008u
+#define KEY_READ            0x20019u
+#define KEY_WRITE           0x20006u
+#define KEY_ALL_ACCESS      0xF003Fu
+#define REG_NONE            0u
+#define REG_SZ              1u
+#define REG_EXPAND_SZ       2u
+#define REG_BINARY          3u
+#define REG_DWORD           4u
+#define REG_QWORD           11u
+#endif
+
+#ifndef FILE_FLAG_WRITE_THROUGH
+#define FILE_FLAG_WRITE_THROUGH       0x80000000u
+#define FILE_FLAG_OVERLAPPED          0x40000000u
+#define FILE_FLAG_NO_BUFFERING        0x20000000u
+#define FILE_FLAG_RANDOM_ACCESS       0x10000000u
+#define FILE_FLAG_SEQUENTIAL_SCAN     0x08000000u
+#define FILE_FLAG_DELETE_ON_CLOSE     0x04000000u
+#define FILE_FLAG_BACKUP_SEMANTICS    0x02000000u
+#define FILE_FLAG_POSIX_SEMANTICS     0x01000000u
 #endif
 
 typedef struct _FILETIME {
@@ -409,6 +449,19 @@ DWORD WINAPI ResumeThread(HANDLE h);
 DWORD WINAPI SuspendThread(HANDLE h);
 DWORD_PTR WINAPI SetThreadAffinityMask(HANDLE h, DWORD_PTR mask);
 DWORD WINAPI GetFileAttributesA(LPCSTR path);
+typedef enum _GET_FILEEX_INFO_LEVELS {
+    GetFileExInfoStandard = 0,
+    GetFileExMaxInfoLevel = 1
+} GET_FILEEX_INFO_LEVELS;
+typedef struct _WIN32_FILE_ATTRIBUTE_DATA {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+} WIN32_FILE_ATTRIBUTE_DATA, *LPWIN32_FILE_ATTRIBUTE_DATA;
+BOOL WINAPI GetFileAttributesExA(LPCSTR path, GET_FILEEX_INFO_LEVELS infoLevel, LPVOID outInfo);
 DWORD WINAPI GetFileSize(HANDLE h, LPDWORD high);
 BOOL WINAPI GetFileSizeEx(HANDLE h, LARGE_INTEGER *sz);
 DWORD WINAPI SetFilePointer(HANDLE h, LONG dist, LONG *high, DWORD method);
@@ -422,10 +475,41 @@ BOOL WINAPI WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR val, LPCST
 BOOL WINAPI IsDebuggerPresent(void);
 void WINAPI DebugBreak(void);
 UINT WINAPI SetErrorMode(UINT mode);
+LONG WINAPI RegOpenKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult);
+LONG WINAPI RegCreateKeyExA(HKEY hKey, LPCSTR lpSubKey, DWORD Reserved, LPSTR lpClass, DWORD dwOptions, REGSAM samDesired, LPSECURITY_ATTRIBUTES lpSecurityAttributes, PHKEY phkResult, LPDWORD lpdwDisposition);
+LONG WINAPI RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData);
+LONG WINAPI RegSetValueExA(HKEY hKey, LPCSTR lpValueName, DWORD Reserved, DWORD dwType, const BYTE *lpData, DWORD cbData);
+LONG WINAPI RegCloseKey(HKEY hKey);
+typedef enum tagCOINIT {
+    COINIT_APARTMENTTHREADED = 0x2,
+    COINIT_MULTITHREADED = 0x0,
+    COINIT_DISABLE_OLE1DDE = 0x4,
+    COINIT_SPEED_OVER_MEMORY = 0x8
+} COINIT;
 HRESULT WINAPI CoInitializeEx(LPVOID res, DWORD coinit);
 void WINAPI CoUninitialize(void);
 HRESULT WINAPI CoCreateInstance(REFCLSID rclsid, LPVOID outer, DWORD ctx, REFIID riid, LPVOID *ppv);
 void WINAPI RaiseException(DWORD code, DWORD flags, DWORD argc, const ULONG_PTR *argv);
 #ifdef __cplusplus
+}
+/* C++ forwarding overloads when f4_decomp passes opaque/local-struct pointers to Win32 APIs */
+inline void InitializeCriticalSection(void *cs) { InitializeCriticalSection((LPCRITICAL_SECTION)cs); }
+inline void EnterCriticalSection(void *cs) { EnterCriticalSection((LPCRITICAL_SECTION)cs); }
+inline BOOL TryEnterCriticalSection(void *cs) { return TryEnterCriticalSection((LPCRITICAL_SECTION)cs); }
+inline void LeaveCriticalSection(void *cs) { LeaveCriticalSection((LPCRITICAL_SECTION)cs); }
+inline void DeleteCriticalSection(void *cs) { DeleteCriticalSection((LPCRITICAL_SECTION)cs); }
+inline BOOL GetFileSizeEx(HANDLE h, void *sz) { return GetFileSizeEx(h, (LARGE_INTEGER *)sz); }
+inline void GetSystemInfo(void *si) { GetSystemInfo((LPSYSTEM_INFO)si); }
+inline BOOL GlobalMemoryStatusEx(void *ms) { return GlobalMemoryStatusEx((LPMEMORYSTATUSEX)ms); }
+inline BOOL QueryPerformanceCounter(void *out) { return QueryPerformanceCounter((LARGE_INTEGER *)out); }
+inline BOOL QueryPerformanceFrequency(void *out) { return QueryPerformanceFrequency((LARGE_INTEGER *)out); }
+template <class T> inline T InterlockedIncrement(volatile T *p) { return __atomic_add_fetch(p, (T)1, __ATOMIC_SEQ_CST); }
+template <class T> inline T InterlockedDecrement(volatile T *p) { return __atomic_sub_fetch(p, (T)1, __ATOMIC_SEQ_CST); }
+template <class T, class U> inline T InterlockedExchange(volatile T *p, U v) { return __atomic_exchange_n(p, (T)v, __ATOMIC_SEQ_CST); }
+template <class T, class U> inline T InterlockedExchangeAdd(volatile T *p, U v) { return __atomic_fetch_add(p, (T)v, __ATOMIC_SEQ_CST); }
+template <class T, class U, class V> inline T InterlockedCompareExchange(volatile T *p, U exch, V comp) {
+    T expected = (T)comp;
+    __atomic_compare_exchange_n(p, &expected, (T)exch, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
 }
 #endif

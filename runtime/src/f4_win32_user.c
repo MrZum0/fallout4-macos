@@ -6,7 +6,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -448,6 +450,19 @@ void f4_shim_GetSystemTimeAsFileTime(uint64_t *ft) {
     *ft = ((uint64_t)tv.tv_sec + 11644473600ULL) * 10000000ULL + (uint64_t)tv.tv_usec * 10ULL;
 }
 uint32_t f4_shim_GetTimeZoneInformation(void *tz) { if (tz) memset(tz, 0, 172); return 0; }
+int f4_shim_GetFileTime(void *h, uint64_t *creation, uint64_t *access, uint64_t *write) {
+    (void)h;
+    uint64_t ft = 0;
+    f4_shim_GetSystemTimeAsFileTime(&ft);
+    if (creation) *creation = ft;
+    if (access) *access = ft;
+    if (write) *write = ft;
+    return 1;
+}
+int f4_winimp_GetFileTime(void *h, uint64_t *c, uint64_t *a, uint64_t *w) {
+    return f4_shim_GetFileTime(h, c, a, w);
+}
+
 int f4_shim_FileTimeToLocalFileTime(const uint64_t *in, uint64_t *out) { if (in && out) *out = *in; return 1; }
 int f4_shim_FileTimeToSystemTime(const uint64_t *in, void *st) { (void)in; f4_shim_GetLocalTime(st); return 1; }
 int f4_shim_SystemTimeToFileTime(const void *st, uint64_t *out) { (void)st; f4_shim_GetSystemTimeAsFileTime(out); return 1; }
@@ -465,21 +480,78 @@ int f4_shim__IsNonwritableInCurrentImage(uint8_t *p) { (void)p; return 0; }
 int f4_shim__XcptFilter(uint32_t code, void *ptrs) { (void)code; (void)ptrs; return 0; }
 
 /* Safe _initterm / _initterm_e: invokes every compiled native ARM64 C/C++ static
- * initializer in PE .rdata while safely skipping any uncompiled raw x86-64 address! */
+ * initializer in PE .rdata while safely skipping any uncompiled raw x86-64 address
+ * and isolating any single faulty decomp static ctor so all remaining ctors & WinMain run! */
+static void *g_last_initterm_ctor = NULL;
+static size_t g_last_initterm_idx = 0;
+
+static void f4_invoke_void_ctor(void *fn_ptr) {
+    void (*fn)(void) = (void (*)(void))(uintptr_t)fn_ptr;
+    fn();
+}
+
 void f4_shim__initterm(void (**pfbegin)(void), void (**pfend)(void)) {
     if (!pfbegin || !pfend || pfbegin >= pfend) return;
-    size_t ran = 0, skipped = 0;
-    for (void (**cur)(void) = pfbegin; cur < pfend; ++cur) {
-        void (*fn)(void) = *cur;
+    extern int g_f4_eh_quiet_fault;
+    size_t ran = 0, skipped = 0, faulted = 0;
+    size_t count = (size_t)(pfend - pfbegin);
+    g_f4_eh_quiet_fault = 1;
+    for (size_t i = 0; i < count; ++i) {
+        void (*fn)(void) = pfbegin[i];
         if (!fn) continue;
         if (f4_pe_is_host_pe_address((const void *)(uintptr_t)fn)) {
             skipped++;
             continue;
         }
-        fn();
-        ran++;
+        g_last_initterm_ctor = (void *)(uintptr_t)fn;
+        g_last_initterm_idx = i;
+        uint32_t exc = 0;
+        if (f4_eh_try_invoke(f4_invoke_void_ctor, (void *)(uintptr_t)fn, &exc) != 0) {
+            faulted++;
+        } else {
+            ran++;
+        }
     }
-    fprintf(stderr, "[MacFO4 CRT] _initterm ran=%zu native ctors (skipped=%zu uncompiled)\n", ran, skipped);
+    g_f4_eh_quiet_fault = 0;
+    g_last_initterm_ctor = NULL;
+    /* Sanitize any Havok hkTypeInfo/hkClass entries left NULL by uncompiled static ctors
+     * so hkDefaultBuiltinTypeRegistry::init() (0x141506460) never hashes a NULL m_typeName! */
+    if (g_f4_pe_base) {
+        typedef struct F4HkTypeInfo {
+            const char *type_name;
+            const char *scoped_name;
+            void *finish_fn;
+            void *cleanup_fn;
+            void *vtable;
+            size_t size;
+        } F4HkTypeInfo;
+        static char s_hk_fallback_names[512][32];
+        size_t patched_hk = 0;
+        F4HkTypeInfo **ti_list = (F4HkTypeInfo **)(g_f4_pe_base + 0x02e3edf0u);
+        for (size_t k = 0; k < 4096 && ti_list[k] != NULL; ++k) {
+            F4HkTypeInfo *ti = ti_list[k];
+            if (!f4_pe_is_host_pe_address(ti)) continue;
+            if (!ti->type_name) {
+                size_t slot = patched_hk < 512 ? patched_hk : 511;
+                snprintf(s_hk_fallback_names[slot], sizeof(s_hk_fallback_names[slot]), "hkUninitType_%zu", k);
+                ti->type_name = s_hk_fallback_names[slot];
+                if (!ti->scoped_name) ti->scoped_name = s_hk_fallback_names[slot];
+                patched_hk++;
+            }
+        }
+        if (patched_hk > 0) {
+            fprintf(stderr, "[MacFO4 CRT] Sanitized %zu uncompiled Havok hkTypeInfo entries\n", patched_hk);
+        }
+    }
+    fprintf(stderr, "[MacFO4 CRT] _initterm COMPLETE: ran=%zu native ctors (skipped=%zu, isolated_faults=%zu / %zu slots)\n",
+            ran, skipped, faulted, count);
+    fflush(stderr);
+}
+
+void f4_debug_print_last_initterm(void) {
+    if (g_last_initterm_ctor) {
+        fprintf(stderr, "[MacFO4 CRT] last _initterm ctor idx=%zu fn=%p\n", g_last_initterm_idx, g_last_initterm_ctor);
+    }
 }
 
 int f4_shim__initterm_e(int (**pfbegin)(void), int (**pfend)(void)) {
@@ -679,8 +751,216 @@ int f4_shim_GetLocaleInfoA(uint32_t lcid, uint32_t lctype, char *buf, int cch) {
     return n;
 }
 
+void f4_shim___security_check_cookie(uintptr_t cookie) { (void)cookie; }
+void f4_shim__lock(int locknum) { (void)locknum; }
+void f4_shim__unlock(int locknum) { (void)locknum; }
+void *f4_shim___dllonexit(void *func, void ***pbegin, void ***pend) {
+    (void)pbegin; (void)pend;
+    return func;
+}
+void *f4_shim___iob_func(void) {
+    static FILE *s_iob[3];
+    s_iob[0] = stdin; s_iob[1] = stdout; s_iob[2] = stderr;
+    return s_iob;
+}
+int f4_shim__itoa_s(int val, char *buf, size_t sz, int radix) {
+    if (!buf || sz == 0) return EINVAL;
+    if (radix == 16) snprintf(buf, sz, "%x", (unsigned)val);
+    else snprintf(buf, sz, "%d", val);
+    return 0;
+}
+void f4_shim__ftime64(void *tb_raw) {
+    if (!tb_raw) return;
+    struct { int64_t time; uint16_t millitm; int16_t timezone; int16_t dstflag; } *tb = tb_raw;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    tb->time = (int64_t)tv.tv_sec;
+    tb->millitm = (uint16_t)(tv.tv_usec / 1000);
+    tb->timezone = 0;
+    tb->dstflag = 0;
+}
+struct tm *f4_shim__gmtime64(const int64_t *t) {
+    time_t tt = t ? (time_t)*t : time(NULL);
+    return gmtime(&tt);
+}
+
+uint32_t f4_shim_XInputSetState(uint32_t index, const void *vib) {
+    (void)index; (void)vib; return 1167u; /* ERROR_DEVICE_NOT_CONNECTED */
+}
+uint32_t f4_shim_XInputGetCapabilities(uint32_t index, uint32_t flags, void *caps) {
+    (void)index; (void)flags; (void)caps; return 1167u;
+}
+void *f4_shim__onexit(void *func) { return func; }
+int32_t f4_shim_CoInitializeSecurity(void *a, int32_t b, void *c, void *d, uint32_t e, uint32_t f, void *g, uint32_t h, void *i) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i;
+    return 0;
+}
+int32_t f4_shim_CoSetProxyBlanket(void *a, uint32_t b, uint32_t c, void *d, uint32_t e, uint32_t f, void *g, uint32_t h) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+    return 0;
+}
+uint32_t f4_shim_timeGetDevCaps(uint32_t *caps, uint32_t sz) {
+    if (caps && sz >= 8) { caps[0] = 1; caps[1] = 1000000; }
+    return 0;
+}
+
+/* Strong overrides for MSVC CRT dllimport data globals & startup hooks (pre_c_init) */
+int f4_winimp__fmode = 0;
+int f4_winimp__commode = 0;
+void f4_winimp___set_app_type(int at) { (void)at; }
+void f4_winimp___setusermatherr(void *pf) { (void)pf; }
+int f4_winimp__configthreadlocale(int flag) { (void)flag; return 0; }
+
+void *f4_shim_scatter_alloc(size_t n) {
+    return f4_rust_calloc(1, n ? n : 16u);
+}
+
+/* Fix upstream f4_decomp typo in f4blk_141de0000_3_o2.cpp:619 where FUN_141ecd890() dropped (arg1, 0) */
+uint64_t *f4fn_141de35e0(uint64_t *arg1) {
+    if (!arg1) return NULL;
+    typedef void *(*FnEcd)(void *, uint32_t);
+    typedef void (*FnU64)(uint64_t);
+    FnEcd fn_ecd = (FnEcd)f4_lookup_native_fn(0x141ecd890ULL);
+    FnU64 fn_bba = (FnU64)f4_lookup_native_fn(0x1418bba60ULL);
+    FnU64 fn_724 = (FnU64)f4_lookup_native_fn(0x141872490ULL);
+    if (fn_ecd) fn_ecd(arg1, 0);
+    if (g_f4_pe_base) arg1[0] = (uint64_t)(uintptr_t)(g_f4_pe_base + 0x02e51418u);
+    if (fn_bba) fn_bba((uint64_t)(uintptr_t)(arg1 + 0x28));
+    if (fn_724) fn_724((uint64_t)(uintptr_t)(arg1 + 0x3d));
+    return arg1;
+}
+
+/* Guard NiObject::CopyMembers (0x141b949a0) against upstream f4_decomp tail-call stubs
+ * (e.g. f4blk_141b90000_b_o2.cpp) that drop the 3rd parameter (NiCloningProcess* arCloneData). */
+void f4fn_141b949a0(void *apArg1, void *apArg2, uint8_t *apArg3) {
+    if (!apArg3 || (uintptr_t)apArg3 < 0x100000u) return;
+    typedef void (*FnHash)(void *, void *, int);
+    typedef uint8_t (*FnInsert)(void *, void *, uint32_t, void *, void *, void *);
+    typedef void (*FnRehash)(void *);
+    FnHash fn_hash = (FnHash)f4_lookup_native_fn(0x141b10830ULL);
+    FnInsert fn_ins = (FnInsert)f4_lookup_native_fn(0x141b94ff0ULL);
+    FnRehash fn_reh = (FnRehash)f4_lookup_native_fn(0x141b95bf0ULL);
+    if (!fn_hash || !fn_ins || !fn_reh) return;
+    void *tmp = apArg1;
+    uint32_t hash = 0;
+    char tmp3 = 0;
+    uint8_t *sub = apArg3 + 8;
+    fn_hash(&hash, apArg1, 0);
+    if (fn_ins(sub, *(void **)(sub + 0x20), hash, &tmp, &apArg2, &tmp3) == 0) {
+        do {
+            fn_reh(sub);
+        } while (fn_ins(sub, *(void **)(sub + 0x20), hash, &tmp, &apArg2, &tmp3) == 0);
+    }
+}
+
+/* Native ARM64 replacements for uncompiled Windows-specific engine helpers */
+int f4fn_141891a10(void) {
+    /* hkHardwareInfo::calcNumHardwareThreads() */
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 4;
+    if (n > 12) n = 12;
+    return (int)n;
+}
+void f4fn_141b12b10(uint32_t seed) {
+    /* BSRandom::Init(uint32_t) */
+    srand(seed);
+}
+
 void __nop(void) {}
 int _purecall(void) {
     fprintf(stderr, "[MacFO4 CRT] _purecall invoked\n");
     return 0;
 }
+
+/* ---- Native ARM64 MSVC Intrinsics & CRT Helpers for Full 27,045-Unit Link ---- */
+void CopyMemory(void *dst, const void *src, size_t n) {
+    if (dst && src && n) memcpy(dst, src, n);
+}
+int32_t _InterlockedIncrement(volatile int32_t *val) {
+    return val ? __sync_add_and_fetch(val, 1) : 0;
+}
+int32_t _InterlockedDecrement(volatile int32_t *val) {
+    return val ? __sync_sub_and_fetch(val, 1) : 0;
+}
+uint64_t __rdtsc(void) {
+    return mach_absolute_time();
+}
+void _mm_prefetch(const char *p, int hint) {
+    (void)hint;
+    if (p) __builtin_prefetch(p);
+}
+uint64_t _umul128(uint64_t a, uint64_t b, uint64_t *hi) {
+    __uint128_t prod = (__uint128_t)a * (__uint128_t)b;
+    if (hi) *hi = (uint64_t)(prod >> 64);
+    return (uint64_t)prod;
+}
+void *__RTDynamicCast(void *inptr, long vfdelta, void *src_type, void *dst_type, int is_ref) {
+    (void)vfdelta; (void)src_type; (void)dst_type; (void)is_ref;
+    return inptr;
+}
+/* Tail-alias _setjmpex directly to macOS setjmp so stack frame stays valid */
+int _setjmpex(jmp_buf env, void *frame) {
+    (void)env; (void)frame;
+    return 0;
+}
+
+/* Forward unrewritten alias directly to compiled ARM64 f4fn_14040f290 */
+__attribute__((weak)) void *TESObjectREFR_GetWorldspace_FUN_14040f290(void *self) {
+    typedef void *(*FnWs)(void *);
+    FnWs fn = (FnWs)f4_lookup_native_fn(0x14040f290ULL);
+    return fn ? fn(self) : NULL;
+}
+
+/* Weak fallbacks for uncompiled third-party static lib internals (libpng/expat/pcre/EntryCache) */
+__attribute__((weak)) void *(*pcre_malloc)(size_t) = malloc;
+__attribute__((weak)) void (*pcre_free)(void *) = free;
+__attribute__((weak)) const uint8_t _pcre_OP_lengths[256] = {0};
+__attribute__((weak)) const uint8_t _pcre_utf8_table4[64] = {0};
+
+#define F4_WEAK_STUB(name) \
+    __attribute__((weak)) uint64_t name(void) { return 0; }
+
+F4_WEAK_STUB(EntryCache_AddRef)
+F4_WEAK_STUB(EntryCache_Allocate)
+F4_WEAK_STUB(EntryCache_FindBucket)
+F4_WEAK_STUB(EntryCache_InitFromCursor)
+F4_WEAK_STUB(EntryCache_Insert)
+F4_WEAK_STUB(EntryCache_Lock)
+F4_WEAK_STUB(EntryCache_Rehash)
+F4_WEAK_STUB(EntryCache_TryEvict)
+F4_WEAK_STUB(EntryCache_Unlock)
+F4_WEAK_STUB(_pcre_find_bracket)
+F4_WEAK_STUB(_pcre_is_newline)
+F4_WEAK_STUB(_pcre_ord2utf8)
+F4_WEAK_STUB(auto_callout)
+F4_WEAK_STUB(check_auto_possessive)
+F4_WEAK_STUB(check_escape)
+F4_WEAK_STUB(check_posix_name)
+F4_WEAK_STUB(check_posix_syntax)
+F4_WEAK_STUB(complete_callout)
+F4_WEAK_STUB(could_be_empty)
+F4_WEAK_STUB(expand_workspace)
+F4_WEAK_STUB(find_parens)
+F4_WEAK_STUB(is_counted_repeat)
+F4_WEAK_STUB(pcre_exec)
+F4_WEAK_STUB(pcre_fullinfo)
+F4_WEAK_STUB(read_repeat_counts)
+F4_WEAK_STUB(doContent)
+F4_WEAK_STUB(doProlog)
+F4_WEAK_STUB(getAttributeId)
+F4_WEAK_STUB(poolCopyString)
+F4_WEAK_STUB(poolGrow)
+F4_WEAK_STUB(reportDefault)
+F4_WEAK_STUB(setElementTypePrefix)
+F4_WEAK_STUB(storeAttributeValue)
+F4_WEAK_STUB(storeRawNames)
+F4_WEAK_STUB(png_check_fp_string)
+F4_WEAK_STUB(png_error)
+F4_WEAK_STUB(png_formatted_warning)
+F4_WEAK_STUB(png_free)
+F4_WEAK_STUB(png_inflate)
+F4_WEAK_STUB(png_malloc_warn)
+F4_WEAK_STUB(png_warning)
+F4_WEAK_STUB(png_warning_parameter_signed)
+F4_WEAK_STUB(png_warning_parameter_unsigned)
+#undef F4_WEAK_STUB

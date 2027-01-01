@@ -40,5 +40,26 @@ public:
     typedef UInt result_type;
     mersenne_twister_engine(UInt s = 5489u) : mersenne_twister<UInt, W, N, M, R, A, U, S, B, T, C, L>(s) {}
 };
+template <class _Diff, class _Urng>
+class _Rng_from_urng {
+    _Urng &_Ref;
+public:
+    _Rng_from_urng(_Urng &u) : _Ref(u) {}
+    _Diff _Get_bits() { return (_Diff)_Ref(); }
+    _Diff operator()(_Diff n) { return n ? (_Diff)(_Ref() % n) : 0; }
+};
+template <class _Ty = int>
+class uniform_int {
+    _Ty _Min, _Max;
+public:
+    uniform_int(_Ty lo = 0, _Ty hi = 9) : _Min(lo), _Max(hi) {}
+    template <class _Engine>
+    _Ty _Eval(_Engine &eng, _Ty lo, _Ty hi) const {
+        _Ty span = (hi >= lo) ? (hi - lo) : 0;
+        return span ? (lo + (_Ty)(eng() % (span + 1))) : lo;
+    }
+    template <class _Engine>
+    _Ty operator()(_Engine &eng) const { return _Eval(eng, _Min, _Max); }
+};
 typedef mersenne_twister<unsigned int, 32, 624, 397, 31, 2567483615u, 11, 7, 2636928640u, 15, 4022730752u, 18> mt19937;
 }

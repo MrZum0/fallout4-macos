@@ -1,2 +1,11 @@
 #pragma once
 #include <map>
+namespace std {
+template <class _Val_types> struct _Tree_buy {
+    typedef _Tree_node<typename _Val_types::value_type, void*> _Node;
+    _Node *_Myhead;
+    size_t _Mysize;
+    _Node *_Buynode0() { return static_cast<_Node*>(::operator new(sizeof(_Node))); }
+    void _Freenode0(_Node *p) { ::operator delete(p); }
+};
+}

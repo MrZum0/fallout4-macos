@@ -758,28 +758,95 @@ static int32_t dev_create_buffer(void *self, const F4D3D11BufferDesc *desc, cons
     }
 }
 
+typedef struct F4D3D11Texture1DDesc {
+    uint32_t Width, MipLevels, ArraySize, Format, Usage, BindFlags, CPUAccessFlags, MiscFlags;
+} F4D3D11Texture1DDesc;
+
+typedef struct F4D3D11Texture3DDesc {
+    uint32_t Width, Height, Depth, MipLevels, Format, Usage, BindFlags, CPUAccessFlags, MiscFlags;
+} F4D3D11Texture3DDesc;
+
+static int32_t dev_create_tex1d(void *self, const F4D3D11Texture1DDesc *desc, const F4D3D11SubresourceData *init, void **out_tex) {
+    F4MetalDeviceObj *dev = (F4MetalDeviceObj *)self;
+    if (!dev || !desc || !out_tex || desc->Width == 0) return (int32_t)0x80070057u;
+    @autoreleasepool {
+        id<MTLDevice> mdev = (__bridge id<MTLDevice>)dev->mtl_device;
+        MTLPixelFormat pf = dxgi_to_mtl(desc->Format);
+        MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
+        td.textureType = (desc->ArraySize > 1) ? MTLTextureType1DArray : MTLTextureType1D;
+        td.pixelFormat = pf;
+        td.width = desc->Width;
+        td.height = 1;
+        td.depth = 1;
+        td.mipmapLevelCount = 1;
+        td.arrayLength = desc->ArraySize ? desc->ArraySize : 1;
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageShaderRead | ((desc->BindFlags & 0x20u) ? MTLTextureUsageRenderTarget : 0) | ((desc->BindFlags & 0x80u) ? MTLTextureUsageShaderWrite : 0);
+        id<MTLTexture> mt = [mdev newTextureWithDescriptor:td];
+        if (!mt) {
+            td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+            mt = [mdev newTextureWithDescriptor:td];
+        }
+        if (!mt) return (int32_t)0x8007000Eu;
+        if (init && init->pSysMem) {
+            [mt replaceRegion:MTLRegionMake1D(0, desc->Width) mipmapLevel:0 withBytes:init->pSysMem bytesPerRow:0];
+        }
+        F4MetalTexture2DObj *t = (F4MetalTexture2DObj *)f4_rust_calloc(1, sizeof(F4MetalTexture2DObj));
+        t->base.vtbl = g_res_vtbl;
+        t->base.ref_count = 1;
+        t->base.kind = F4_COM_TEXTURE2D;
+        t->base.destroy_fn = destroy_tex2d;
+        t->mtl_texture = (__bridge_retained void *)mt;
+        t->width = desc->Width;
+        t->height = 1;
+        t->mip_levels = 1;
+        t->array_size = desc->ArraySize ? desc->ArraySize : 1;
+        t->dxgi_format = desc->Format;
+        t->mtl_format = td.pixelFormat;
+        t->bind_flags = desc->BindFlags;
+        *out_tex = t;
+        return 0;
+    }
+}
+
 static int32_t dev_create_tex2d(void *self, const F4D3D11Texture2DDesc *desc, const F4D3D11SubresourceData *init, void **out_tex) {
     F4MetalDeviceObj *dev = (F4MetalDeviceObj *)self;
     if (!dev || !desc || !out_tex || desc->Width == 0 || desc->Height == 0) return (int32_t)0x80070057u;
     @autoreleasepool {
         id<MTLDevice> mdev = (__bridge id<MTLDevice>)dev->mtl_device;
         MTLPixelFormat pf = dxgi_to_mtl(desc->Format);
+        int is_depth = (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 || (desc->BindFlags & 0x40u));
+        if (is_depth && pf != MTLPixelFormatDepth32Float && pf != MTLPixelFormatDepth32Float_Stencil8) {
+            pf = MTLPixelFormatDepth32Float;
+        }
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
                                                                                       width:desc->Width
                                                                                      height:desc->Height
-                                                                                  mipmapped:(desc->MipLevels > 1)];
-        int is_depth = (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth32Float_Stencil8 || (desc->BindFlags & 0x40u));
+                                                                                  mipmapped:(desc->MipLevels != 1 && desc->Width >= 4 && desc->Height >= 4)];
+        if ((desc->MiscFlags & 0x4u) && desc->ArraySize >= 6 && desc->Width == desc->Height) {
+            td.textureType = (desc->ArraySize > 6) ? MTLTextureTypeCubeArray : MTLTextureTypeCube;
+            td.arrayLength = (desc->ArraySize > 6) ? (desc->ArraySize / 6) : 1;
+        } else if (desc->ArraySize > 1) {
+            td.textureType = MTLTextureType2DArray;
+            td.arrayLength = desc->ArraySize;
+        }
+        if (desc->MipLevels > 0 && desc->MipLevels < td.mipmapLevelCount) {
+            td.mipmapLevelCount = desc->MipLevels;
+        }
         td.storageMode = is_depth ? MTLStorageModePrivate : MTLStorageModeShared;
         MTLTextureUsage usage = MTLTextureUsageShaderRead;
-        if (is_depth) {
-            usage |= MTLTextureUsageRenderTarget;
-        }
+        if (is_depth) usage |= MTLTextureUsageRenderTarget;
         if (desc->BindFlags & 0x20u) usage |= MTLTextureUsageRenderTarget;
         if (desc->BindFlags & 0x80u) usage |= MTLTextureUsageShaderWrite;
         td.usage = usage;
         id<MTLTexture> mt = [mdev newTextureWithDescriptor:td];
+        if (!mt) {
+            td.pixelFormat = is_depth ? MTLPixelFormatDepth32Float : MTLPixelFormatRGBA8Unorm;
+            td.mipmapLevelCount = 1;
+            mt = [mdev newTextureWithDescriptor:td];
+        }
         if (!mt) return (int32_t)0x8007000Eu;
-        if (!is_depth && init && init->pSysMem) {
+        if (!is_depth && init && init->pSysMem && td.textureType == MTLTextureType2D) {
             uint32_t pitch = init->SysMemPitch ? init->SysMemPitch : desc->Width * dxgi_bpp(desc->Format);
             [mt replaceRegion:MTLRegionMake2D(0, 0, desc->Width, desc->Height)
                   mipmapLevel:0
@@ -797,11 +864,81 @@ static int32_t dev_create_tex2d(void *self, const F4D3D11Texture2DDesc *desc, co
         t->mip_levels = desc->MipLevels ? desc->MipLevels : 1;
         t->array_size = desc->ArraySize ? desc->ArraySize : 1;
         t->dxgi_format = desc->Format;
-        t->mtl_format = pf;
+        t->mtl_format = td.pixelFormat;
         t->bind_flags = desc->BindFlags;
         *out_tex = t;
         return 0;
     }
+}
+
+static int32_t dev_create_tex3d(void *self, const F4D3D11Texture3DDesc *desc, const F4D3D11SubresourceData *init, void **out_tex) {
+    F4MetalDeviceObj *dev = (F4MetalDeviceObj *)self;
+    if (!dev || !desc || !out_tex || desc->Width == 0 || desc->Height == 0 || desc->Depth == 0) return (int32_t)0x80070057u;
+    @autoreleasepool {
+        id<MTLDevice> mdev = (__bridge id<MTLDevice>)dev->mtl_device;
+        MTLPixelFormat pf = dxgi_to_mtl(desc->Format);
+        MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
+        td.textureType = MTLTextureType3D;
+        td.pixelFormat = pf;
+        td.width = desc->Width;
+        td.height = desc->Height;
+        td.depth = desc->Depth;
+        td.mipmapLevelCount = 1;
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageShaderRead | ((desc->BindFlags & 0x20u) ? MTLTextureUsageRenderTarget : 0) | ((desc->BindFlags & 0x80u) ? MTLTextureUsageShaderWrite : 0);
+        id<MTLTexture> mt = [mdev newTextureWithDescriptor:td];
+        if (!mt) {
+            td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+            mt = [mdev newTextureWithDescriptor:td];
+        }
+        if (!mt) return (int32_t)0x8007000Eu;
+        if (init && init->pSysMem) {
+            uint32_t row_pitch = init->SysMemPitch ? init->SysMemPitch : desc->Width * dxgi_bpp(desc->Format);
+            uint32_t slice_pitch = init->SysMemSlicePitch ? init->SysMemSlicePitch : row_pitch * desc->Height;
+            [mt replaceRegion:MTLRegionMake3D(0, 0, 0, desc->Width, desc->Height, desc->Depth)
+                  mipmapLevel:0
+                        slice:0
+                    withBytes:init->pSysMem
+                  bytesPerRow:row_pitch
+                bytesPerImage:slice_pitch];
+        }
+        F4MetalTexture2DObj *t = (F4MetalTexture2DObj *)f4_rust_calloc(1, sizeof(F4MetalTexture2DObj));
+        t->base.vtbl = g_res_vtbl;
+        t->base.ref_count = 1;
+        t->base.kind = F4_COM_TEXTURE2D;
+        t->base.destroy_fn = destroy_tex2d;
+        t->mtl_texture = (__bridge_retained void *)mt;
+        t->width = desc->Width;
+        t->height = desc->Height;
+        t->mip_levels = desc->MipLevels ? desc->MipLevels : 1;
+        t->array_size = desc->Depth;
+        t->dxgi_format = desc->Format;
+        t->mtl_format = td.pixelFormat;
+        t->bind_flags = desc->BindFlags;
+        *out_tex = t;
+        return 0;
+    }
+}
+
+static int32_t dev_create_query(void *self, const void *desc, void **out_query) {
+    (void)self; (void)desc;
+    if (!out_query) return (int32_t)0x80070057u;
+    F4ComObj *q = (F4ComObj *)f4_rust_calloc(1, sizeof(F4ComObj));
+    q->vtbl = g_res_vtbl;
+    q->ref_count = 1;
+    q->kind = F4_COM_GENERIC;
+    *out_query = q;
+    return 0;
+}
+
+static int32_t ctx_get_data(void *self, void *async_obj, void *data, uint32_t data_size, uint32_t flags) {
+    (void)self; (void)async_obj; (void)flags;
+    if (data && data_size > 0) {
+        memset(data, 0, data_size);
+        if (data_size == 4) *(uint32_t *)data = 1u;
+        else if (data_size == 8) *(uint64_t *)data = 1ULL;
+    }
+    return 0; /* S_OK: query finished immediately */
 }
 
 static int32_t create_view_internal(void *res_raw, uint32_t view_kind, void **out_view) {
@@ -1843,6 +1980,29 @@ static int32_t factory_enum_adapters(void *self, uint32_t idx, void **pp_adapter
     return 0;
 }
 
+static int32_t swapchain_get_fullscreen_state(void *self, int32_t *out_fs, void **out_target) {
+    (void)self;
+    if (out_fs) *out_fs = 0;
+    if (out_target) *out_target = NULL;
+    return 0;
+}
+
+static int32_t swapchain_get_desc(void *self, void *desc_raw) {
+    F4MetalSwapChainObj *sc = (F4MetalSwapChainObj *)self;
+    if (!sc || !desc_raw) return (int32_t)0x80070057u;
+    uint32_t *dw = (uint32_t *)desc_raw;
+    memset(desc_raw, 0, 72);
+    dw[0] = sc->width;
+    dw[1] = sc->height;
+    dw[2] = 60;
+    dw[3] = 1;
+    dw[4] = 28; /* DXGI_FORMAT_R8G8B8A8_UNORM */
+    dw[7] = 1;  /* SampleDesc.Count */
+    dw[9] = 0x20;
+    dw[10] = 2;
+    return 0;
+}
+
 /* ---- Master COM Vtable Initialization (exact D3D11 / DXGI slot indices) ---- */
 static void init_d3d11_vtables(void) {
     if (g_vtbls_init) return;
@@ -1858,7 +2018,9 @@ static void init_d3d11_vtables(void) {
     g_dev_vtbl[1]  = (void *)com_addref;
     g_dev_vtbl[2]  = (void *)com_release;
     g_dev_vtbl[3]  = (void *)dev_create_buffer;       /* ID3D11Device::CreateBuffer */
+    g_dev_vtbl[4]  = (void *)dev_create_tex1d;        /* ID3D11Device::CreateTexture1D */
     g_dev_vtbl[5]  = (void *)dev_create_tex2d;        /* ID3D11Device::CreateTexture2D */
+    g_dev_vtbl[6]  = (void *)dev_create_tex3d;        /* ID3D11Device::CreateTexture3D */
     g_dev_vtbl[7]  = (void *)dev_create_srv;          /* ID3D11Device::CreateShaderResourceView */
     g_dev_vtbl[8]  = (void *)dev_create_uav;          /* ID3D11Device::CreateUnorderedAccessView */
     g_dev_vtbl[9]  = (void *)dev_create_rtv;          /* ID3D11Device::CreateRenderTargetView */
@@ -1874,6 +2036,8 @@ static void init_d3d11_vtables(void) {
     g_dev_vtbl[21] = (void *)dev_create_dss;          /* ID3D11Device::CreateDepthStencilState */
     g_dev_vtbl[22] = (void *)dev_create_rast;         /* ID3D11Device::CreateRasterizerState */
     g_dev_vtbl[23] = (void *)dev_create_sampler;      /* ID3D11Device::CreateSamplerState */
+    g_dev_vtbl[24] = (void *)dev_create_query;        /* ID3D11Device::CreateQuery */
+    g_dev_vtbl[25] = (void *)dev_create_query;        /* ID3D11Device::CreatePredicate */
     g_dev_vtbl[27] = (void *)dev_create_deferred_ctx; /* ID3D11Device::CreateDeferredContext */
 
     for (int i = 0; i < 120; ++i) g_ctx_vtbl[i] = (void *)dev_stub_ok;
@@ -1899,6 +2063,7 @@ static void init_d3d11_vtables(void) {
     g_ctx_vtbl[24]  = (void *)ctx_ia_set_topo;
     g_ctx_vtbl[25]  = (void *)ctx_vs_set_srv;
     g_ctx_vtbl[26]  = (void *)ctx_vs_set_samplers;
+    g_ctx_vtbl[29]  = (void *)ctx_get_data;
     g_ctx_vtbl[33]  = (void *)ctx_om_set_rtv;
     g_ctx_vtbl[35]  = (void *)ctx_om_set_blend;
     g_ctx_vtbl[36]  = (void *)ctx_om_set_dss;
@@ -1925,6 +2090,8 @@ static void init_d3d11_vtables(void) {
     g_sc_vtbl[7] = (void *)swapchain_get_device; /* IDXGIDeviceSubObject::GetDevice */
     g_sc_vtbl[8] = (void *)swapchain_present;    /* IDXGISwapChain::Present */
     g_sc_vtbl[9] = (void *)swapchain_get_buffer; /* IDXGISwapChain::GetBuffer */
+    g_sc_vtbl[11] = (void *)swapchain_get_fullscreen_state; /* IDXGISwapChain::GetFullscreenState */
+    g_sc_vtbl[12] = (void *)swapchain_get_desc;             /* IDXGISwapChain::GetDesc */
 
     for (int i = 0; i < 16; ++i) g_factory_vtbl[i] = (void *)dev_stub_ok;
     g_factory_vtbl[0] = (void *)com_qi;

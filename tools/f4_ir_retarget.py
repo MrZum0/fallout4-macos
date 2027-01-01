@@ -225,6 +225,8 @@ def build_symbol_rewrite_map(unit: dict) -> tuple[dict[str, str], list[tuple[str
                 rewrite[re.sub(r'@\?A0x[0-9a-fA-F]*@', '@__f4_anon_compat_@', sym)] = f'f4fn_{addr}'
         elif sym.startswith('?DAT_') or sym.startswith('DAT_') or va >= F4_PE_DATA_START:
             rewrite[sym] = f'f4dat_{addr}'
+            if '?A0x' in sym:
+                rewrite[re.sub(r'@\?A0x[0-9a-fA-F]*@', '@__f4_anon_compat_@', sym)] = f'f4dat_{addr}'
         elif sym.startswith('?FUN_') or sym.startswith('FUN_'):
             rewrite[sym] = f'f4fn_{addr}'
         else:
@@ -383,6 +385,80 @@ def _rewrite_all_functions_pe_data(text: str) -> tuple[str, bool]:
     return ''.join(out), used_pe_base
 
 
+def _rewrite_msvc_sret_abi(text: str) -> str:
+    """Preserves Win64 MSVC `sret` register placement (`x0` for free functions, `x1` for
+    member functions) and `x0 = sret_ptr` return value when retargeting LLVM IR from
+    `aarch64-pc-windows-msvc` to `arm64-apple-macos14.0`.
+
+    Apple Silicon Darwin AAPCS64 ignores `inreg` on `sret(...)` and forces indirect result
+    pointers into `x8`, breaking cross-unit calls between C++ `sret` signatures and
+    C-style `FUN_*(Out* out, ...)` signatures in `f4_decomp`.
+    """
+    if 'sret(' not in text:
+        return text
+
+    lines = text.splitlines()
+    sret_ret_fns: set[str] = set()
+    out: list[str] = []
+    cur_sret_var: str | None = None
+
+    for line in lines:
+        if cur_sret_var is None:
+            if line.startswith('define ') and 'sret(' in line:
+                m = re.match(r'^(define\b.*?\s)void(\s+@([A-Za-z0-9_$.]+)\s*\()(.*)\)(.*)$', line)
+                if m:
+                    prefix, mid, fn_name, params_str, suffix = m.groups()
+                    sret_var = None
+                    depth = 0
+                    cur: list[str] = []
+                    parts: list[str] = []
+                    for ch in params_str:
+                        if ch == '(':
+                            depth += 1
+                        elif ch == ')':
+                            depth -= 1
+                        if ch == ',' and depth == 0:
+                            parts.append(''.join(cur))
+                            cur = []
+                        else:
+                            cur.append(ch)
+                    if cur:
+                        parts.append(''.join(cur))
+                    for part in parts:
+                        if 'sret(' in part:
+                            toks = part.strip().split()
+                            if toks and toks[-1].startswith('%'):
+                                sret_var = toks[-1]
+                            break
+                    if sret_var:
+                        cur_sret_var = sret_var
+                        sret_ret_fns.add(fn_name)
+                        line = f'{prefix}ptr{mid}{params_str}){suffix}'
+        else:
+            if line.rstrip() == '}':
+                cur_sret_var = None
+            else:
+                if re.match(r'^\s*ret\s+void\b', line):
+                    line = re.sub(r'^(\s*)ret\s+void\b', rf'\1ret ptr {cur_sret_var}', line)
+                elif 'musttail call' in line:
+                    line = line.replace('musttail call', 'tail call')
+        out.append(line)
+
+    text = '\n'.join(out) + '\n'
+
+    if sret_ret_fns:
+        fn_alt = '|'.join(re.escape(f) for f in sorted(sret_ret_fns, key=len, reverse=True))
+        text = re.sub(
+            rf'(\b(?:(?:tail|musttail|notail)\s+)?(?:call|invoke)\b[^@\n]*?\s)void(\s+@(?:{fn_alt})\s*\()',
+            r'\1ptr\2',
+            text,
+        )
+
+    text = re.sub(r'\binreg\s+(?=[^,)\n]*\bsret\()', '', text)
+    text = re.sub(r'\s*\bsret\([^)]*\)', '', text)
+    return text
+
+
 def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple[str, str]]]:
     """Transforms Windows ARM64 MSVC LLVM IR text into Apple Silicon macOS LLVM IR."""
     text = RE_TRIPLE.sub(f'target triple = "{MACOS_TRIPLE}"', ll_text)
@@ -453,6 +529,9 @@ def retarget_ir(ll_text: str, unit: dict | None = None) -> tuple[str, list[tuple
 
     # Rewrite all non-TLS @f4dat_<hex> and @__ImageBase accesses inside function bodies to live PE memory!
     text, used_pe_base = _rewrite_all_functions_pe_data(text)
+
+    # Preserve Win64 MSVC `sret` register placement (`x0`/`x1`) & `x0` return value on macOS ARM64
+    text = _rewrite_msvc_sret_abi(text)
 
     # Deduplicate external global & function declarations and soften internal helper linkage
     defined_syms: set[str] = set()

@@ -61,7 +61,13 @@ static void resolve_win_to_posix(const char *win_path, char *out, size_t cap) {
     out[pos] = '\0';
 }
 
+static inline int f4_valid_handle_ptr(void *raw) {
+    uintptr_t v = (uintptr_t)raw;
+    return v >= 0x10000ULL && v != (uintptr_t)-1;
+}
+
 int f4_fs_close_if_file_handle(void *raw) {
+    if (!f4_valid_handle_ptr(raw)) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
     if (!fh || fh->magic != F4_FILE_MAGIC) return 0;
     fh->magic = 0;
@@ -127,8 +133,9 @@ void *f4_shim_CreateFileW(const uint16_t *wname, uint32_t access, uint32_t share
 int f4_shim_ReadFile(void *raw, void *buf, uint32_t to_read, uint32_t *bytes_read, void *ov) {
     (void)ov;
     if (bytes_read) *bytes_read = 0;
+    if (!f4_valid_handle_ptr(raw) || !buf) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (!fh || fh->magic != F4_FILE_MAGIC || !buf) return 0;
+    if (fh->magic != F4_FILE_MAGIC) return 0;
     if (fh->mem_buf) {
         size_t rem = fh->mem_pos < fh->mem_len ? fh->mem_len - fh->mem_pos : 0;
         size_t n = to_read < rem ? to_read : rem;
@@ -146,8 +153,9 @@ int f4_shim_ReadFile(void *raw, void *buf, uint32_t to_read, uint32_t *bytes_rea
 int f4_shim_WriteFile(void *raw, const void *buf, uint32_t to_write, uint32_t *written, void *ov) {
     (void)ov;
     if (written) *written = 0;
+    if (!f4_valid_handle_ptr(raw) || !buf) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (!fh || fh->magic != F4_FILE_MAGIC || fh->fd < 0 || !buf) return 0;
+    if (fh->magic != F4_FILE_MAGIC || fh->fd < 0) return 0;
     ssize_t w = write(fh->fd, buf, to_write);
     if (w < 0) return 0;
     if (written) *written = (uint32_t)w;
@@ -156,8 +164,9 @@ int f4_shim_WriteFile(void *raw, const void *buf, uint32_t to_write, uint32_t *w
 
 uint32_t f4_shim_GetFileSize(void *raw, uint32_t *hi) {
     if (hi) *hi = 0;
+    if (!f4_valid_handle_ptr(raw)) return 0xffffffffu;
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (!fh || fh->magic != F4_FILE_MAGIC) return 0xffffffffu;
+    if (fh->magic != F4_FILE_MAGIC) return 0xffffffffu;
     uint64_t sz = 0;
     if (fh->mem_buf) {
         sz = (uint64_t)fh->mem_len;
@@ -171,9 +180,9 @@ uint32_t f4_shim_GetFileSize(void *raw, uint32_t *hi) {
 }
 
 int f4_shim_GetFileSizeEx(void *raw, int64_t *out_sz) {
-    if (!out_sz) return 0;
+    if (!out_sz || !f4_valid_handle_ptr(raw)) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (!fh || fh->magic != F4_FILE_MAGIC) return 0;
+    if (fh->magic != F4_FILE_MAGIC) return 0;
     if (fh->mem_buf) {
         *out_sz = (int64_t)fh->mem_len;
         return 1;
@@ -188,8 +197,9 @@ int f4_shim_GetFileSizeEx(void *raw, int64_t *out_sz) {
 }
 
 int f4_shim_SetFilePointerEx(void *raw, int64_t dist, int64_t *new_pos, uint32_t method) {
+    if (!f4_valid_handle_ptr(raw)) return 0;
     F4FileHandle *fh = (F4FileHandle *)raw;
-    if (!fh || fh->magic != F4_FILE_MAGIC) return 0;
+    if (fh->magic != F4_FILE_MAGIC) return 0;
     if (fh->mem_buf) {
         int64_t base = (method == 1) ? (int64_t)fh->mem_pos : ((method == 2) ? (int64_t)fh->mem_len : 0);
         int64_t target = base + dist;
@@ -272,14 +282,16 @@ void *f4_shim_FindFirstFileA(const char *pat, void *out_raw) {
 }
 
 int f4_shim_FindNextFileA(void *raw, void *out_raw) {
+    if (!f4_valid_handle_ptr(raw) || !out_raw) return 0;
     F4FindHandle *fh = (F4FindHandle *)raw;
-    if (!fh || fh->magic != F4_FIND_MAGIC || !out_raw) return 0;
+    if (fh->magic != F4_FIND_MAGIC) return 0;
     return find_next_match(fh, (F4Win32FindDataA *)out_raw);
 }
 
 int f4_shim_FindClose(void *raw) {
+    if (!f4_valid_handle_ptr(raw)) return 0;
     F4FindHandle *fh = (F4FindHandle *)raw;
-    if (!fh || fh->magic != F4_FIND_MAGIC) return 0;
+    if (fh->magic != F4_FIND_MAGIC) return 0;
     fh->magic = 0;
     if (fh->dir) closedir(fh->dir);
     f4_rust_free(fh);

@@ -8,9 +8,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static uint64_t f4_unimplemented_iat_stub(void) {
+    return 0;
+}
 
 /* Default weak native function lookup (overridden when compiled f4_decomp table is linked) */
 __attribute__((weak)) void *f4_lookup_native_fn(uint64_t pe_va) {
@@ -283,20 +288,34 @@ int f4_pe_load_memory(const uint8_t *pe_bytes, size_t len, F4PeImageInfo *out_in
                 uint32_t name_rva = rd32(desc + 12);
                 uint32_t ft = rd32(desc + 16);
                 if (name_rva == 0 || ft == 0) break;
+                const char *dll_name = (name_rva < size_of_image) ? (const char *)(g_f4_pe_base + name_rva) : "";
                 uint32_t ilt_rva = oft ? oft : ft;
                 for (uint32_t idx = 0;; ++idx) {
                     if (ilt_rva + (idx + 1) * 8 > size_of_image || ft + (idx + 1) * 8 > size_of_image) break;
                     uint64_t thunk = rd64(g_f4_pe_base + ilt_rva + idx * 8);
                     if (thunk == 0) break;
-                    if (thunk & (1ULL << 63)) continue; /* ordinal */
-                    uint32_t ibn_rva = (uint32_t)thunk;
-                    if (ibn_rva + 3 >= size_of_image) continue;
-                    const char *fn_name = (const char *)(g_f4_pe_base + ibn_rva + 2);
-                    void *shim = f4_lookup_iat_shim_by_name(fn_name);
+                    uint64_t *iat_slot = (uint64_t *)(g_f4_pe_base + ft + idx * 8);
+                    void *shim = NULL;
+                    if (thunk & (1ULL << 63)) {
+                        uint16_t ord = (uint16_t)(thunk & 0xffffu);
+                        if (strncasecmp(dll_name, "XINPUT", 6) == 0) {
+                            if (ord == 2) shim = f4_lookup_iat_shim_by_name("XInputGetState");
+                            else if (ord == 3) shim = f4_lookup_iat_shim_by_name("XInputSetState");
+                            else if (ord == 4) shim = f4_lookup_iat_shim_by_name("XInputGetCapabilities");
+                        }
+                    } else {
+                        uint32_t ibn_rva = (uint32_t)thunk;
+                        if (ibn_rva + 3 < size_of_image) {
+                            const char *fn_name = (const char *)(g_f4_pe_base + ibn_rva + 2);
+                            shim = f4_lookup_iat_shim_by_name(fn_name);
+                        }
+                    }
                     if (shim) {
-                        uint64_t *iat_slot = (uint64_t *)(g_f4_pe_base + ft + idx * 8);
                         *iat_slot = (uint64_t)(uintptr_t)shim;
                         g_pe_info.imports_resolved++;
+                    } else {
+                        /* Never leave a raw PE RVA in the IAT where indirect calls could jump! */
+                        *iat_slot = (uint64_t)(uintptr_t)&f4_unimplemented_iat_stub;
                     }
                 }
             }

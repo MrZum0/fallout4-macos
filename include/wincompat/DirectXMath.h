@@ -1,6 +1,9 @@
 #pragma once
 #include <intrin.h>
 #include <math.h>
+#ifndef XM_PERMUTE_PS
+#define XM_PERMUTE_PS(v, c) _mm_shuffle_ps((v), (v), (c))
+#endif
 namespace DirectX {
 typedef __m128 XMVECTOR;
 typedef const XMVECTOR FXMVECTOR;

@@ -371,6 +371,7 @@ extern int32_t f4_shim_RegCloseKey(void *);
 extern void f4_shim_GetLocalTime(void *);
 extern void f4_shim_GetSystemTimeAsFileTime(uint64_t *);
 extern uint32_t f4_shim_GetTimeZoneInformation(void *);
+extern int f4_shim_GetFileTime(void *, uint64_t *, uint64_t *, uint64_t *);
 extern int f4_shim_FileTimeToLocalFileTime(const uint64_t *, uint64_t *);
 extern int f4_shim_FileTimeToSystemTime(const uint64_t *, void *);
 extern int f4_shim_SystemTimeToFileTime(const void *, uint64_t *);
@@ -410,8 +411,30 @@ extern uint32_t f4_shim_timeEndPeriod(uint32_t);
 extern uint32_t f4_shim_GetUserDefaultLCID(void);
 extern uint32_t f4_shim_GetACP(void);
 extern int f4_shim_GetLocaleInfoA(uint32_t, uint32_t, char *, int);
+extern void *f4_shim__onexit(void *);
+extern void f4_shim__lock(int);
+extern void f4_shim__unlock(int);
+extern void *f4_shim___dllonexit(void *, void ***, void ***);
+extern void *f4_shim___iob_func(void);
+extern int f4_shim__itoa_s(int, char *, size_t, int);
+extern void f4_shim__ftime64(void *);
+extern void *f4_shim__gmtime64(const int64_t *);
+extern void f4_shim___security_check_cookie(uintptr_t);
+extern int32_t f4_shim_CoInitializeSecurity(void *, int32_t, void *, void *, uint32_t, uint32_t, void *, uint32_t, void *);
+extern int32_t f4_shim_CoSetProxyBlanket(void *, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *, uint32_t);
+extern uint32_t f4_shim_timeGetDevCaps(uint32_t *, uint32_t);
+extern void f4_winimp___set_app_type(int);
+extern void f4_winimp___setusermatherr(void *);
+extern int f4_winimp__configthreadlocale(int);
+extern int f4_winimp__fmode;
+extern int f4_winimp__commode;
+extern char *f4_shim__acmdln;
+extern uint32_t f4_shim_XInputGetState(uint32_t, void *);
+extern uint32_t f4_shim_XInputSetState(uint32_t, const void *);
+extern uint32_t f4_shim_XInputGetCapabilities(uint32_t, uint32_t, void *);
 
 #define SHIM(n) { #n, (void *)(uintptr_t)&f4_shim_##n }
+#define LIBC(n) { #n, (void *)(uintptr_t)&n }
 
 static const F4IatShimEntry kIatShims[] = {
     SHIM(Sleep), SHIM(SleepEx), SHIM(SwitchToThread), SHIM(GetLastError), SHIM(SetLastError),
@@ -449,7 +472,7 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(GetPrivateProfileStringA), SHIM(GetPrivateProfileIntA), SHIM(WritePrivateProfileStringA),
     SHIM(RegOpenKeyExA), SHIM(RegCreateKeyExA), SHIM(RegQueryValueExA), SHIM(RegSetValueExA), SHIM(RegCloseKey),
     SHIM(GetLocalTime), SHIM(GetSystemTimeAsFileTime), SHIM(GetTimeZoneInformation),
-    SHIM(FileTimeToLocalFileTime), SHIM(FileTimeToSystemTime), SHIM(SystemTimeToFileTime), SHIM(CompareFileTime),
+    SHIM(GetFileTime), SHIM(FileTimeToLocalFileTime), SHIM(FileTimeToSystemTime), SHIM(SystemTimeToFileTime), SHIM(CompareFileTime),
     SHIM(MultiByteToWideChar), SHIM(WideCharToMultiByte),
     SHIM(RegisterClassA), SHIM(UnregisterClassA), SHIM(CreateWindowExA), SHIM(DestroyWindow),
     SHIM(DefWindowProcA), SHIM(ShowWindow), SHIM(SetForegroundWindow), SHIM(SetWindowPos), SHIM(SetWindowTextA),
@@ -489,6 +512,28 @@ static const F4IatShimEntry kIatShims[] = {
     SHIM(RtlLookupFunctionEntry), SHIM(RtlVirtualUnwind), SHIM(RtlUnwindEx), SHIM(SetUnhandledExceptionFilter),
     SHIM(_Xbad_function_call), SHIM(_Xlength_error), SHIM(_Xout_of_range),
     SHIM(_Xinvalid_argument), SHIM(_Xoverflow_error), SHIM(_Xruntime_error),
+    SHIM(_onexit), SHIM(_lock), SHIM(_unlock), SHIM(__dllonexit), SHIM(__iob_func),
+    SHIM(_itoa_s), SHIM(_ftime64), SHIM(_gmtime64), SHIM(__security_check_cookie),
+    SHIM(CoInitializeSecurity), SHIM(CoSetProxyBlanket), SHIM(timeGetDevCaps),
+    { "__set_app_type", (void *)(uintptr_t)&f4_winimp___set_app_type },
+    { "__setusermatherr", (void *)(uintptr_t)&f4_winimp___setusermatherr },
+    { "_configthreadlocale", (void *)(uintptr_t)&f4_winimp__configthreadlocale },
+    { "_fmode", (void *)&f4_winimp__fmode },
+    { "_commode", (void *)&f4_winimp__commode },
+    { "_acmdln", (void *)&f4_shim__acmdln },
+    SHIM(XInputGetState), SHIM(XInputSetState), SHIM(XInputGetCapabilities),
+    LIBC(memset), LIBC(memcpy), LIBC(memmove), LIBC(memcmp), LIBC(malloc), LIBC(free),
+    LIBC(strcmp), LIBC(strncmp), LIBC(strchr), LIBC(strrchr), LIBC(strstr), LIBC(strlen),
+    LIBC(atoi), LIBC(atof), LIBC(strtod), LIBC(strtol), LIBC(rand), LIBC(srand),
+    LIBC(printf), LIBC(fprintf), LIBC(sprintf), LIBC(snprintf), LIBC(vsnprintf),
+    LIBC(fread), LIBC(fwrite), LIBC(fseek), LIBC(ftell), LIBC(fflush), LIBC(fopen), LIBC(fclose),
+    LIBC(sin), LIBC(cos), LIBC(tan), LIBC(sinf), LIBC(cosf), LIBC(tanf),
+    LIBC(asin), LIBC(acos), LIBC(atan), LIBC(atan2), LIBC(asinf), LIBC(acosf), LIBC(atanf), LIBC(atan2f),
+    LIBC(sqrt), LIBC(sqrtf), LIBC(pow), LIBC(powf), LIBC(exp), LIBC(expf),
+    LIBC(log), LIBC(logf), LIBC(log10f), LIBC(floor), LIBC(floorf), LIBC(ceil), LIBC(ceilf),
+    LIBC(fmod), LIBC(fmodf), LIBC(modf), LIBC(fabs), LIBC(fabsf), LIBC(qsort), LIBC(bsearch),
+    LIBC(isalpha), LIBC(isdigit), LIBC(isspace), LIBC(isxdigit), LIBC(tolower), LIBC(toupper),
+    LIBC(exit), LIBC(_exit),
 };
 
 const F4IatShimEntry *f4_get_iat_shims(size_t *out_count) {

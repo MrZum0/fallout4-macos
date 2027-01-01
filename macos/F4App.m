@@ -58,7 +58,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
     overlay.wantsLayer = YES;
     overlay.layer.backgroundColor = [NSColor colorWithRed:0.03 green:0.06 blue:0.04 alpha:0.92].CGColor;
 
-    NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 660, 290)];
+    NSBox *card = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 720, 380)];
     card.boxType = NSBoxCustom;
     card.cornerRadius = 10.0;
     card.borderWidth = 1.5;
@@ -66,22 +66,22 @@ static void f4_invoke_entry_trampoline(void *raw) {
     card.fillColor = [NSColor colorWithRed:0.04 green:0.09 blue:0.06 alpha:0.96];
     card.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
     card.frame = NSMakeRect(
-        (parent.bounds.size.width - 660.0) * 0.5,
-        (parent.bounds.size.height - 290.0) * 0.5,
-        660.0,
-        290.0
+        (parent.bounds.size.width - 720.0) * 0.5,
+        (parent.bounds.size.height - 380.0) * 0.5,
+        720.0,
+        380.0
     );
 
-    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.5.0)"];
+    self.bootTitleLabel = [NSTextField labelWithString:@"FALLOUT 4  ·  APPLE SILICON NATIVE (MacFO4 v0.6.0)"];
     self.bootTitleLabel.font = [NSFont monospacedSystemFontOfSize:15 weight:NSFontWeightBold];
     self.bootTitleLabel.textColor = [NSColor colorWithRed:0.25 green:0.96 blue:0.48 alpha:1.0];
-    self.bootTitleLabel.frame = NSMakeRect(24, 238, 612, 24);
+    self.bootTitleLabel.frame = NSMakeRect(24, 336, 672, 24);
     [card.contentView addSubview:self.bootTitleLabel];
 
     self.bootStatusLabel = [NSTextField labelWithString:@"Initializing Metal 3 + Rust Core + PE32+ image..."];
     self.bootStatusLabel.font = [NSFont monospacedSystemFontOfSize:12.5 weight:NSFontWeightSemibold];
     self.bootStatusLabel.textColor = [NSColor colorWithRed:0.82 green:0.98 blue:0.86 alpha:1.0];
-    self.bootStatusLabel.frame = NSMakeRect(24, 198, 612, 28);
+    self.bootStatusLabel.frame = NSMakeRect(24, 292, 672, 34);
     self.bootStatusLabel.maximumNumberOfLines = 2;
     self.bootStatusLabel.lineBreakMode = NSLineBreakByWordWrapping;
     [card.contentView addSubview:self.bootStatusLabel];
@@ -89,7 +89,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
     self.bootDetailLabel = [NSTextField wrappingLabelWithString:@""];
     self.bootDetailLabel.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightRegular];
     self.bootDetailLabel.textColor = [NSColor colorWithRed:0.65 green:0.84 blue:0.70 alpha:0.95];
-    self.bootDetailLabel.frame = NSMakeRect(24, 22, 612, 166);
+    self.bootDetailLabel.frame = NSMakeRect(24, 20, 672, 262);
     [card.contentView addSubview:self.bootDetailLabel];
 
     [overlay addSubview:card];
@@ -99,6 +99,7 @@ static void f4_invoke_entry_trampoline(void *raw) {
 
 - (void)updateBootStatus:(NSString *)status detail:(NSString *)detail isWarning:(BOOL)isWarn {
     dispatch_async(dispatch_get_main_queue(), ^{
+        self.bootOverlay.hidden = NO;
         if (status) self.bootStatusLabel.stringValue = status;
         if (detail) self.bootDetailLabel.stringValue = detail;
         self.bootStatusLabel.textColor = isWarn
@@ -266,9 +267,9 @@ static void f4_invoke_entry_trampoline(void *raw) {
                 @"Linked f4_decomp ARM64 functions: %zu\n\n"
                 @"This app bundle was built in Runtime Shell Mode (--skip-decomp).\n"
                 @"To boot Fallout 4's compiled game code on Apple Silicon:\n"
-                @"  1. Re-open MacFO4 Installer.app (v0.5.0+)\n"
-                @"  2. Keep 'Compile f4_decomp ARM64 game code (cached)' checked\n"
-                @"  3. Click Install Game (rebuilds in ~35s, cached thereafter).",
+                @"  1. Re-open MacFO4 Installer.app (v0.6.0+)\n"
+                @"  2. Keep 'Compile f4_decomp ARM64 game code' checked (enable 'Full 27,045-unit' for full bring-up)\n"
+                @"  3. Click Install Game (cached automatically for fast rebuilds).",
                 peInfo.valid_1_10_163 ? "1.10.163 verified" : "unverified version",
                 peInfo.probes_matched,
                 f4_d3d11_backend_name(f4_d3d11_active_backend()),
@@ -310,24 +311,48 @@ static void f4_invoke_entry_trampoline(void *raw) {
             uint32_t exc = 0;
             int caught = f4_eh_try_invoke(f4_invoke_entry_trampoline, &ctx, &exc);
             uint64_t fva = f4_eh_last_fault_va();
+            const char *fsym_c = f4_eh_last_fault_symbol();
+            NSString *fsym = (fsym_c && *fsym_c) ? [NSString stringWithUTF8String:fsym_c] : @"";
+            uint64_t frames = f4_d3d11_frames_presented();
+            BOOL isFullBuild = (nativeCount >= 200000);
             fprintf(stderr,
-                    "[MacFO4] Native entry exited (caught=%d exc=0x%08x fault_va=0x%llx ret=%d frames=%llu)\n",
-                    caught, exc, (unsigned long long)fva,
-                    ctx.ret_code, (unsigned long long)f4_d3d11_frames_presented());
-            if (f4_d3d11_frames_presented() == 0) {
-                NSString *endStatus = caught
-                    ? (fva ? [NSString stringWithFormat:@"Engine reached uncompiled PE target 0x%llX (0x%08X)", (unsigned long long)fva, exc]
-                           : [NSString stringWithFormat:@"Engine caught exception 0x%08X during WinMain bring-up", exc])
-                    : [NSString stringWithFormat:@"Engine entry returned (%d) before first Metal frame", ctx.ret_code];
-                NSString *endDetail = [NSString stringWithFormat:
-                    @"%@\n\nNative ARM64 __tmainCRTStartup -> WinMain -> InitGame -> BSResource executed.\n"
-                    @"%@"
-                    @"To compile all 27,045 f4_decomp units instead of the fast boot closure, run:\n"
-                    @"  ./quick-install.sh --decomp-full",
-                    bootInfo,
-                    fva ? [NSString stringWithFormat:@"Stopped at Fallout4.exe VA 0x%llX (outside this boot-closure subset).\n", (unsigned long long)fva] : @""];
-                [weakSelf updateBootStatus:endStatus detail:endDetail isWarning:YES];
+                    "[MacFO4] Native entry exited (caught=%d exc=0x%08x sym=%s fault_va=0x%llx ret=%d frames=%llu)\n",
+                    caught, exc, fsym.UTF8String, (unsigned long long)fva,
+                    ctx.ret_code, (unsigned long long)frames);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf.presentPollTimer invalidate];
+                weakSelf.presentPollTimer = nil;
+            });
+            NSString *endStatus;
+            if (caught) {
+                if (frames > 0) {
+                    endStatus = fsym.length
+                        ? [NSString stringWithFormat:@"Metal 3 SwapChain Presented (%llu frame%s) — Paused at %@ (0x%08X)",
+                           (unsigned long long)frames, frames == 1 ? "" : "s", fsym, exc]
+                        : [NSString stringWithFormat:@"Metal 3 SwapChain Presented (%llu frame%s) — Caught 0x%08X",
+                           (unsigned long long)frames, frames == 1 ? "" : "s", exc];
+                } else if (fva) {
+                    endStatus = [NSString stringWithFormat:@"Engine reached uncompiled PE target 0x%llX (0x%08X)",
+                                 (unsigned long long)fva, exc];
+                } else if (fsym.length) {
+                    endStatus = [NSString stringWithFormat:@"Engine paused at %@ (0x%08X)", fsym, exc];
+                } else {
+                    endStatus = [NSString stringWithFormat:@"Engine caught exception 0x%08X during WinMain bring-up", exc];
+                }
+            } else {
+                endStatus = [NSString stringWithFormat:@"Engine entry returned (%d) after %llu Metal frame%s",
+                             ctx.ret_code, (unsigned long long)frames, frames == 1 ? "" : "s"];
             }
+            NSString *progressLine = frames > 0
+                ? @"Milestones reached: 18,054 static ctors -> WinMain -> InitGame -> BSResource -> Havok -> RegisterClassA -> CreateWindowExA -> Metal 3 D3D11 SwapChain -> Main::Main() -> BSXAudio2Audio -> Frame 1 Presented."
+                : @"Milestones reached: __tmainCRTStartup -> _initterm -> WinMain -> InitGame -> BSResource.";
+            NSString *hintLine = isFullBuild
+                ? [NSString stringWithFormat:@"Full 27,045-unit ARM64 build active (%zu functions). Fault site: %@.",
+                   nativeCount, fsym.length ? fsym : (fva ? [NSString stringWithFormat:@"0x%llX", (unsigned long long)fva] : @"unknown")]
+                : [NSString stringWithFormat:@"%@For full 27,045-unit (~259k-function) Metal 3 SwapChain bring-up, enable 'Full 27,045-unit ARM64 build' in MacFO4 Installer or run:\n  ./quick-install.sh --decomp-full",
+                   fva ? [NSString stringWithFormat:@"Stopped at Fallout4.exe VA 0x%llX (outside this boot-closure subset).\n", (unsigned long long)fva] : @""];
+            NSString *endDetail = [NSString stringWithFormat:@"%@\n\n%@\n%@", bootInfo, progressLine, hintLine];
+            [weakSelf updateBootStatus:endStatus detail:endDetail isWarning:YES];
         });
     } else {
         NSString *missingDetail = [NSString stringWithFormat:

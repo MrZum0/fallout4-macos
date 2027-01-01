@@ -9,6 +9,7 @@
  */
 #include "f4_runtime.h"
 
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -35,6 +36,8 @@ static _Thread_local uint32_t g_last_exception_code = 0;
 static _Thread_local void *g_last_exception_obj = NULL;
 static _Thread_local uint64_t g_last_fault_va = 0;
 static _Thread_local uint64_t g_last_fault_pc = 0;
+static _Thread_local char g_last_fault_symbol[128] = {0};
+int g_f4_eh_quiet_fault = 0;
 
 static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
     void *fault_addr = info ? info->si_addr : NULL;
@@ -53,29 +56,63 @@ static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
     uint64_t addr_va = f4_pe_host_to_va(fault_addr);
     g_last_fault_pc = (uint64_t)pc;
     g_last_fault_va = pc_va ? pc_va : addr_va;
-    fprintf(stderr,
-            "\n[MacFO4 FAULT] signal=%d (%s) pc=0x%llx%s lr=0x%llx fault_addr=%p%s\n",
-            sig,
-            sig == SIGSEGV ? "SIGSEGV" : (sig == SIGBUS ? "SIGBUS" : (sig == SIGILL ? "SIGILL" : "SIGTRAP")),
-            (unsigned long long)pc,
-            pc_va ? " [UNCOMPILED PE .text!]" : "",
-            (unsigned long long)lr,
-            fault_addr,
-            addr_va ? " [inside PE image]" : "");
-    if (pc_va) {
-        fprintf(stderr, "[MacFO4 FAULT] Faulting PC maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)pc_va);
+    Dl_info dli_pc, dli_lr;
+    memset(&dli_pc, 0, sizeof(dli_pc));
+    memset(&dli_lr, 0, sizeof(dli_lr));
+    int has_pc_sym = pc ? dladdr((const void *)pc, &dli_pc) : 0;
+    int has_lr_sym = lr ? dladdr((const void *)lr, &dli_lr) : 0;
+    if (has_pc_sym && dli_pc.dli_sname) {
+        snprintf(g_last_fault_symbol, sizeof(g_last_fault_symbol), "%s+0x%llx",
+                 dli_pc.dli_sname,
+                 dli_pc.dli_saddr ? (unsigned long long)(pc - (uintptr_t)dli_pc.dli_saddr) : 0ULL);
+    } else if (pc_va) {
+        snprintf(g_last_fault_symbol, sizeof(g_last_fault_symbol), "PE_VA_0x%llx", (unsigned long long)pc_va);
+    } else {
+        g_last_fault_symbol[0] = '\0';
     }
-    if (addr_va && addr_va != pc_va) {
-        fprintf(stderr, "[MacFO4 FAULT] Faulting address maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)addr_va);
+    if (!g_f4_eh_quiet_fault) {
+        fprintf(stderr,
+                "\n[MacFO4 FAULT] signal=%d (%s) pc=0x%llx (%s+0x%llx)%s lr=0x%llx (%s+0x%llx) fault_addr=%p%s\n",
+                sig,
+                sig == SIGSEGV ? "SIGSEGV" : (sig == SIGBUS ? "SIGBUS" : (sig == SIGILL ? "SIGILL" : "SIGTRAP")),
+                (unsigned long long)pc,
+                (has_pc_sym && dli_pc.dli_sname) ? dli_pc.dli_sname : "?",
+                (has_pc_sym && dli_pc.dli_saddr) ? (unsigned long long)(pc - (uintptr_t)dli_pc.dli_saddr) : 0ULL,
+                pc_va ? " [UNCOMPILED PE .text!]" : "",
+                (unsigned long long)lr,
+                (has_lr_sym && dli_lr.dli_sname) ? dli_lr.dli_sname : "?",
+                (has_lr_sym && dli_lr.dli_saddr) ? (unsigned long long)(lr - (uintptr_t)dli_lr.dli_saddr) : 0ULL,
+                fault_addr,
+                addr_va ? " [inside PE image]" : "");
+#if defined(__aarch64__) && defined(__APPLE__)
+        if (uc && uc->uc_mcontext) {
+            fprintf(stderr, "[MacFO4 FAULT] x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx x8=0x%llx sp=0x%llx\n",
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[0],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[1],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[2],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[3],
+                    (unsigned long long)uc->uc_mcontext->__ss.__x[8],
+                    (unsigned long long)uc->uc_mcontext->__ss.__sp);
+        }
+#endif
+        if (pc_va) {
+            fprintf(stderr, "[MacFO4 FAULT] Faulting PC maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)pc_va);
+        }
+        if (addr_va && addr_va != pc_va) {
+            fprintf(stderr, "[MacFO4 FAULT] Faulting address maps to Fallout4.exe VA 0x%llx\n", (unsigned long long)addr_va);
+        }
+        extern void f4_debug_print_last_initterm(void);
+        f4_debug_print_last_initterm();
+        void *frames[16];
+        int nf = backtrace(frames, 16);
+        backtrace_symbols_fd(frames, nf, STDERR_FILENO);
+        fflush(stderr);
     }
-    void *frames[16];
-    int nf = backtrace(frames, 16);
-    backtrace_symbols_fd(frames, nf, STDERR_FILENO);
-    fflush(stderr);
 
     if (g_eh_depth > 0) {
         uint32_t win_code = (sig == SIGILL) ? 0xC000001Du /* STATUS_ILLEGAL_INSTRUCTION */
-                                            : 0xC0000005u /* STATUS_ACCESS_VIOLATION */;
+                          : (sig == SIGTRAP) ? 0x80000003u /* STATUS_BREAKPOINT */
+                                             : 0xC0000005u /* STATUS_ACCESS_VIOLATION */;
         g_last_exception_code = win_code;
         g_last_exception_obj = fault_addr;
         F4EhFrame *top = &g_eh_stack[g_eh_depth - 1];
@@ -87,14 +124,24 @@ static void f4_crash_signal_handler(int sig, siginfo_t *info, void *uctx_raw) {
     raise(sig);
 }
 
+static uint8_t g_alt_sig_stack[65536];
+
 void f4_eh_install_crash_handler(void) {
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = g_alt_sig_stack;
+    ss.ss_size = sizeof(g_alt_sig_stack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = f4_crash_signal_handler;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGTRAP, &sa, NULL);
 }
 
 typedef int32_t (*F4UnhandledFilterFn)(void *exception_pointers);
@@ -108,6 +155,7 @@ int f4_eh_try_invoke(void (*fn)(void *), void *ctx, uint32_t *out_exception_code
     }
     g_last_fault_va = 0;
     g_last_fault_pc = 0;
+    g_last_fault_symbol[0] = '\0';
     F4EhFrame *frame = &g_eh_stack[g_eh_depth++];
     memset(frame, 0, sizeof(*frame));
     int caught = sigsetjmp(frame->env, 1);
@@ -136,6 +184,10 @@ uint64_t f4_eh_last_fault_va(void) {
 
 uint64_t f4_eh_last_fault_pc(void) {
     return g_last_fault_pc;
+}
+
+const char *f4_eh_last_fault_symbol(void) {
+    return g_last_fault_symbol;
 }
 
 static void dispatch_unwind(uint32_t code, void *obj, const void *throw_info) {

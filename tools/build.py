@@ -43,16 +43,28 @@ def build_rust_core() -> Path:
     return lib
 
 
-def archive_objects_chunked(objects: list[str], archive_path: Path, chunk_size: int = 400) -> Path:
+def archive_objects_chunked(objects: list[str], archive_path: Path, force_rebuild: bool = True) -> tuple[Path, bool]:
     """Packs arbitrarily many Mach-O .o files (up to all 27,045 f4_decomp units) into one
-    static library via chunked `ar rcs` + `ranlib` so we never exceed macOS ARG_MAX."""
+    static library in a single O(N) pass via Apple `libtool -static -filelist`.
+    Returns `(archive_path, rebuilt)`."""
+    flist = archive_path.with_suffix('.filelist')
+    content = '\n'.join(objects) + '\n'
+    if (
+        not force_rebuild
+        and archive_path.is_file()
+        and flist.is_file()
+        and flist.read_text(encoding='utf-8') == content
+    ):
+        print(f'==> Reusing cached archive {archive_path.name} ({len(objects)} ARM64 objects)', flush=True)
+        return archive_path, False
     archive_path.unlink(missing_ok=True)
-    for i in range(0, len(objects), chunk_size):
-        chunk = objects[i:i + chunk_size]
-        subprocess.run(['ar', 'rcs', str(archive_path), *chunk], check=True)
-    subprocess.run(['ranlib', str(archive_path)], check=True)
-    print(f'==> Archived {len(objects)} f4_decomp ARM64 objects -> {archive_path.name}', flush=True)
-    return archive_path
+    flist.write_text(content, encoding='utf-8')
+    subprocess.run(
+        ['libtool', '-static', '-no_warning_for_no_symbols', '-filelist', str(flist), '-o', str(archive_path)],
+        check=True,
+    )
+    print(f'==> Archived {len(objects)} f4_decomp ARM64 objects -> {archive_path.name} (single-pass libtool)', flush=True)
+    return archive_path, True
 
 
 def build_app(
@@ -63,6 +75,7 @@ def build_app(
     decomp_limit: int = 0,
     decomp_boot_closure: int = 0,
     decomp_cache_dir: Path | None = None,
+    reuse_decomp_manifest: Path | None = None,
     game_data: Path | None = None,
     steam_api_dylib: Path | None = None,
     with_steam: bool = True,
@@ -83,7 +96,20 @@ def build_app(
     manifest_path = out_dir / 'decomp_manifest.json'
     table_c = out_dir / 'f4_func_table.c'
 
-    if decomp_dir and (decomp_dir / 'build' / 'units').is_dir():
+    if reuse_decomp_manifest and reuse_decomp_manifest.is_file():
+        import json
+        manifest = json.loads(reuse_decomp_manifest.read_text(encoding='utf-8'))
+        extra_objs.extend(manifest.get('objects', []))
+        rebuilt_archive = True
+        if extra_objs:
+            decomp_archive, rebuilt_archive = archive_objects_chunked(
+                extra_objs, out_dir / 'libf4_decomp_arm64.a', force_rebuild=False
+            )
+        if rebuilt_archive or not table_c.is_file():
+            generate_link_table(manifest, table_c, archive_path=decomp_archive)
+        else:
+            print(f'==> Reusing cached {table_c.name}', flush=True)
+    elif decomp_dir and (decomp_dir / 'build' / 'units').is_dir():
         cache_dir = decomp_cache_dir or (out_dir / 'decomp_cache')
         compile_cmd = [
             sys.executable, str(REPO_ROOT / 'tools' / 'f4_compile.py'),
@@ -103,10 +129,17 @@ def build_app(
         run(compile_cmd)
         import json
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        generate_link_table(manifest, table_c)
         extra_objs.extend(manifest.get('objects', []))
+        rebuilt_archive = True
         if extra_objs:
-            decomp_archive = archive_objects_chunked(extra_objs, out_dir / 'libf4_decomp_arm64.a')
+            force_ar = manifest.get('compiled', 1) > 0
+            decomp_archive, rebuilt_archive = archive_objects_chunked(
+                extra_objs, out_dir / 'libf4_decomp_arm64.a', force_rebuild=force_ar
+            )
+        if rebuilt_archive or not table_c.is_file():
+            generate_link_table(manifest, table_c, archive_path=decomp_archive)
+        else:
+            print(f'==> Reusing cached {table_c.name}', flush=True)
     else:
         generate_link_table({}, table_c)
 
@@ -147,7 +180,9 @@ def build_app(
     compiled_objs: list[str] = []
     for src in c_sources:
         obj = obj_dir / (src.stem + '.o')
-        run([clang, *common_flags, '-std=c11', '-c', str(src), '-o', str(obj)])
+        # Compile auto-generated dispatch table (up to ~270k entries) at -O1 for fast builds
+        opt_flag = ['-O1'] if src == table_c else []
+        run([clang, *common_flags, *opt_flag, '-std=c11', '-c', str(src), '-o', str(obj)])
         compiled_objs.append(str(obj))
 
     for src in objc_sources:
@@ -225,8 +260,8 @@ def build_app(
         'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'Fallout 4',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.5.0',
-        'CFBundleVersion': '5',
+        'CFBundleShortVersionString': '0.6.0',
+        'CFBundleVersion': '6',
         'LSApplicationCategoryType': 'public.app-category.games',
         'LSMinimumSystemVersion': deploy_target,
         'NSHighResolutionCapable': True,
@@ -253,6 +288,8 @@ def main():
                     help='Compile BFS call-graph closure of up to N units rooted at __tmainCRTStartup/WinMain/InitGame/InitWindows')
     ap.add_argument('--decomp-cache-dir', type=Path, default=None,
                     help='Persistent object cache directory for incremental f4_decomp builds')
+    ap.add_argument('--reuse-decomp-manifest', type=Path, default=None,
+                    help='Reuse an existing decomp_manifest.json & libf4_decomp_arm64.a without re-scanning 27k units')
     ap.add_argument('--game-data', type=Path, default=None, help='Path to user Fallout 4 game directory')
     ap.add_argument('--steam-api-dylib', type=Path, default=None)
     ap.add_argument('--no-steam', action='store_true')
@@ -268,6 +305,7 @@ def main():
         decomp_limit=args.decomp_limit,
         decomp_boot_closure=args.decomp_boot_closure,
         decomp_cache_dir=args.decomp_cache_dir,
+        reuse_decomp_manifest=args.reuse_decomp_manifest,
         game_data=args.game_data,
         steam_api_dylib=args.steam_api_dylib,
         with_steam=not args.no_steam,

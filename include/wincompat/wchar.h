@@ -4,7 +4,10 @@
 #ifndef __cplusplus
 typedef unsigned short wchar_t;
 #endif
+#ifndef _WINT_T_DEFINED
+#define _WINT_T_DEFINED
 typedef uint16_t wint_t;
+#endif
 #define WEOF ((wint_t)0xFFFF)
 #ifdef __cplusplus
 extern "C" {
